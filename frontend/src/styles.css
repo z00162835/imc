@@ -1,0 +1,60 @@
+:root {
+  --imc-bg: #f4f6f9;
+  --imc-panel: #ffffff;
+  --imc-line: #e3e7ee;
+  --imc-text: #1f2733;
+  --imc-muted: #6b7686;
+  --imc-rail: #18212f;
+  --imc-accent: #2f6fed;
+  --imc-accent-soft: #eaf1ff;
+  --imc-danger: #d64545;
+  --el-color-primary: #2f6fed;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--imc-bg);
+  color: var(--imc-text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.panel {
+  background: var(--imc-panel);
+  border: 1px solid var(--imc-line);
+  border-radius: 8px;
+}
+
+.panel-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--imc-muted);
+  letter-spacing: 0.04em;
+  margin: 0 0 10px;
+}
+
+.muted {
+  color: var(--imc-muted);
+}
+
+/* 焦点加强：被加强的保持原样并加底色，其余变淡 */
+.is-emphasis {
+  background: var(--imc-accent-soft);
+  box-shadow: inset 3px 0 0 var(--imc-accent);
+}
+
+.is-dim {
+  opacity: 0.4;
+}

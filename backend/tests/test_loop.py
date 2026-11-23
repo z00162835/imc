@@ -1,0 +1,341 @@
+"""Agent 闭环、任务状态机、模拟事件、演示重置（SPEC AC-1 到 AC-8、AC-13、AC-14）。"""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select
+
+from app import definitions
+from app.agents import aico
+from app.world.models import Conversation, Event
+from app.world.tools import Gateway, ToolDenied
+
+# 定义, 范围, 主体, 等级, 分级, 站点数, 成员数
+SEED_TASKS = {
+    ("R-SEC-01", "point", "集团总部", "high", None, 1, 1),
+    ("R-AVL-01", "point", "集团总部", "high", None, 1, 1),
+    ("R-SEC-02", "point", "南京站点", "high", None, 1, 1),
+    ("R-SEC-02", "point", "广州站点", "medium", None, 1, 1),
+    ("R-VER-01", "pattern", "BIT公司", "medium", None, 6, 7),
+    ("V-WIFI-01", "point", "集团总部", None, "B", 1, 1),
+}
+SEED_METRICS = {
+    "open": 6,
+    "processing": 0,
+    "security_risks": 3,
+    "high_risks": 3,
+    "value_ops": 1,
+    "findings": 13,
+    "leads": 1,
+    "sites": 8,
+    "devices": 49,
+}
+
+
+def seed_rows(api):
+    rows = set()
+    for t in api.tasks():
+        d = definitions.get(t.definition_id)
+        card = next(c for c in api.get("/tasks", flow=t.flow).json() if c["id"] == t.id)
+        assert t.status == "open"
+        assert (t.title, t.category, t.flow) == (d.name, d.category, d.flow)
+        assert (card["scope"], card["level"], card["grade"]) == (t.scope, t.level, t.grade)
+        assert all(f.found_by == d.found_by and f.evaluated_by == d.flow for f in api.members(t))
+        rows.add((d.id, t.scope, card["subject_name"], t.level, t.grade, card["site_count"], card["member_count"]))
+    return rows
+
+
+def events(api, task_id, step=None):
+    with api.session() as s:
+        q = select(Event).where(Event.task_id == task_id).order_by(Event.id)
+        return [e for e in s.scalars(q) if step is None or e.step == step]
+
+
+def member_status(api, task):
+    return [f.status for f in api.members(task)]
+
+
+def approve(api, task_id, site_ids=None):
+    assert api.post(f"/tasks/{task_id}/start").status_code == 200
+    body = {"note": "同意"}
+    if site_ids:
+        body["site_ids"] = site_ids
+    r = api.post(f"/tasks/{task_id}/approve", body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_ac1_seed_tasks_are_converged_and_idempotent(api):
+    assert seed_rows(api) == SEED_TASKS
+    assert len(api.tasks()) == 6 and len(api.findings()) == 13
+    with api.session() as s:
+        result = aico.dispatch(s)
+        s.commit()
+    assert result.new_tasks == [] and len(api.tasks()) == 6 and len(api.findings()) == 13
+
+
+def test_ac2_kanban_metrics(api):
+    assert api.metrics() == SEED_METRICS
+    columns = api.get("/kanban").json()["columns"]
+    assert [len(columns[k]) for k in ("open", "processing", "done")] == [6, 0, 0]
+
+
+def test_ac2_every_metric_is_clickable(api):
+    data = api.get("/kanban").json()
+    metrics = {m["key"]: m for m in data["metrics"]}
+    cards = {c["id"]: c for col in data["columns"].values() for c in col}
+    for key in ("open", "processing", "security_risks", "high_risks", "value_ops"):
+        m = metrics[key]
+        assert m["link"] is None and len(m["item_ids"]) == m["value"] and set(m["item_ids"]) <= set(cards)
+    assert {cards[i]["category"] for i in metrics["security_risks"]["item_ids"]} == {"security"}
+    assert {cards[i]["level"] for i in metrics["high_risks"]["item_ids"]} == {"high"}
+    assert metrics["value_ops"]["item_ids"] == [api.task("Wi-Fi 6 改造机会").id]
+    lead = next(f for f in api.findings() if f.task_id is None)
+    links = {k: metrics[k]["link"] for k in ("findings", "leads", "sites", "devices")}
+    assert links == {
+        "findings": {"world": "tenant", "id": api.tenant().id},
+        "leads": {"world": "lead", "id": lead.id},
+        "sites": {"world": "site", "id": None},
+        "devices": {"world": "device", "id": None},
+    }
+    assert all(metrics[k]["item_ids"] is None for k in links)
+    # 线索池空了以后，线索指标进入「价值」入口
+    api.post(f"/leads/{lead.id}/convert", user=api.li)
+    after = {m["key"]: m for m in api.get("/kanban").json()["metrics"]}
+    assert (after["leads"]["value"], after["leads"]["link"]) == (0, {"world": "value", "id": None})
+    assert len(after["value_ops"]["item_ids"]) == 2
+
+
+def check_uplink_fixed(api, task_id):
+    task = next(t for t in api.tasks() if t.id == task_id)
+    assert [l.status for l in api.uplinks("SW-CORE-01")] == ["up", "up"]
+    assert member_status(api, task) == ["resolved"]
+    assert (task.status, task.resolution) == ("done", "verified")
+    steps = [(e.actor_id, e.step) for e in events(api, task_id)]
+    for expected in (("fault", "execute"), ("knowledge", "update"), ("risk", "verify")):
+        assert expected in steps
+
+
+def test_ac3_uplink_loop(api):
+    task = api.task("上联冗余失效")
+    sit = approve(api, task.id)
+    assert sit["task"]["status"] == "done"
+    check_uplink_fixed(api, task.id)
+
+
+def test_ac4_security_loop(api):
+    task = api.task("管理面暴露在公网")
+    approve(api, task.id)
+    assert api.device("FW-EDGE-01").mgmt_public_access is False
+    assert api.task("管理面暴露在公网").status == "done"
+    assert [e.actor_id for e in events(api, task.id, "execute")] == ["security"]
+
+
+def test_ac5_gateway_denies_unapproved_and_non_discoverer(api):
+    task = api.task("上联冗余失效")
+    before = api.facts()
+
+    def denied(caller):
+        with api.session() as s:
+            with pytest.raises(ToolDenied):
+                Gateway(s).apply_action(caller, task.id)
+            s.rollback()
+
+    denied("fault")  # 待处理
+    api.post(f"/tasks/{task.id}/start")
+    denied("fault")  # 处理中但未审核
+    with api.session() as s:
+        t = s.get(type(task), task.id)
+        t.approved_by = 1
+        s.commit()
+    denied("fault")  # 有审核人，但没有批准任何站点
+    with api.session() as s:
+        t = s.get(type(task), task.id)
+        t.approved_sites = [api.site("集团总部").id]
+        s.commit()
+    denied("security")  # 已审核，但调用者不是发现者
+    denied("risk")  # 没有声明这个工具
+    assert api.facts() == before
+
+
+def test_ac6_reject_then_approve(api):
+    task = api.task("上联冗余失效")
+    api.post(f"/tasks/{task.id}/start")
+    assert api.post(f"/tasks/{task.id}/reject", {}).status_code == 422
+    assert api.post(f"/tasks/{task.id}/reject", {"reason": "  "}).status_code == 422
+    r = api.post(f"/tasks/{task.id}/reject", {"reason": "先确认线路"})
+    assert r.status_code == 200
+    assert any("先确认线路" in s["text"] for s in r.json()["advice"]["steps"])
+
+    t = api.task("上联冗余失效")
+    assert (t.status, t.reject_count, t.last_reject_reason, t.assignee_id) == ("open", 1, "先确认线路", None)
+    assert [l.status for l in api.uplinks("SW-CORE-01")] == ["up", "down"]
+    assert member_status(api, t) == ["active"]
+    assert [e.actor_type for e in events(api, t.id, "reject")] == ["user"]
+    assert [e.actor_id for e in events(api, t.id, "feedback")] == ["risk"]
+    card = next(c for c in api.get("/kanban").json()["columns"]["open"] if c["id"] == t.id)
+    assert card["rejected"] is True
+
+    approve(api, t.id)
+    check_uplink_fixed(api, t.id)
+
+
+def test_ac7_value_adopt(api):
+    task = api.task("Wi-Fi 6 改造机会")
+    api.post(f"/tasks/{task.id}/start")
+    r = api.post(f"/tasks/{task.id}/decide", {"decision": "adopt", "note": "跟进"})
+    assert r.status_code == 200
+    t = api.task("Wi-Fi 6 改造机会")
+    assert (t.status, t.resolution) == ("done", "adopted")
+    assert member_status(api, t) == ["decided"]
+    with api.session() as s:
+        assert aico.dispatch(s).new_tasks == []
+    assert len(api.tasks()) == 6
+
+
+def test_ac8_illegal_operations(api):
+    risk = api.task("上联冗余失效")
+    value = api.task("Wi-Fi 6 改造机会")
+    assert api.post(f"/tasks/{risk.id}/approve").status_code == 409
+    assert api.post(f"/tasks/{risk.id}/reject", {"reason": "x"}).status_code == 409
+    api.post(f"/tasks/{risk.id}/start")
+    api.post(f"/tasks/{value.id}/start")
+    assert api.post(f"/tasks/{risk.id}/start").status_code == 409
+    assert api.post(f"/tasks/{risk.id}/decide", {"decision": "adopt"}).status_code == 409
+    assert api.post(f"/tasks/{value.id}/approve").status_code == 409
+    assert api.post(f"/tasks/{value.id}/reject", {"reason": "x"}).status_code == 409
+
+    # 李经理是服务商的经理，任务也都能操作
+    other = api.task("管理面暴露在公网")
+    assert api.post(f"/tasks/{other.id}/start", user=api.li).status_code == 200
+    assert api.post(f"/tasks/{other.id}/approve", user=api.li).status_code == 200
+    assert api.post(f"/tasks/{risk.id}/reject", {"reason": "x"}, api.li).status_code == 200
+    assert api.post(f"/tasks/{value.id}/decide", {"decision": "adopt"}, api.li).status_code == 200
+    assert api.post(f"/tasks/{value.id}/decide", {"decision": "adopt"}, api.li).status_code == 409
+    assert api.get("/kanban", {"X-User-Id": "999"}).status_code == 401
+    assert api.get("/situations", world="risk", id=999).status_code == 404
+
+
+def available(api):
+    return {e["id"]: e["available"] for e in api.get("/demo/events").json()}
+
+
+def trigger(api, event_id, user=None):
+    r = api.post(f"/demo/events/{event_id}", user=user)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_ac13_default_cred_event_makes_pattern_task(api):
+    assert available(api) == {
+        "E-DEFAULT-CRED": True,
+        "E-MGMT-EXPOSED": True,
+        "E-LINK-DOWN": False,
+        "E-AP-REPLACED": True,
+    }
+    assert api.post("/demo/events/E-LINK-DOWN").status_code == 409
+    nanjing, guangzhou = api.task("使用出厂默认口令", "南京站点"), api.task("使用出厂默认口令", "广州站点")
+
+    out = trigger(api, "E-DEFAULT-CRED")
+    assert api.device("SW-ACC-31").default_credential is True
+    with api.session() as s:
+        assert [e.actor_id for e in s.scalars(select(Event).where(Event.step == "sync"))] == ["knowledge"]
+    # 默认口令覆盖到第 3 个站点：合成一条模式任务，两条待处理的点状任务并入后关闭
+    assert [(c["title"], c["scope"], c["subject_name"], c["level"], c["site_count"], c["member_count"], c["status"]) for c in out["new_tasks"]] == [
+        ("使用出厂默认口令", "pattern", "BIT公司", "high", 3, 3, "open")
+    ]
+    assert sorted(c["id"] for c in out["absorbed_tasks"]) == [nanjing.id, guangzhou.id]
+    assert out["merged_tasks"] == []
+    pattern = api.task("使用出厂默认口令", "BIT公司")
+    new = next(f for f in api.members(pattern) if f.object_id == api.device("SW-ACC-31").id)
+    assert (new.found_by, round(new.impact, 2), new.level) == ("security", 0.27, "medium")
+    for old in (nanjing, guangzhou):
+        t = next(t for t in api.tasks() if t.id == old.id)
+        assert (t.status, t.resolution, t.merged_into) == ("done", "merged", pattern.id)
+        assert api.members(t) == []
+        assert [e.actor_id for e in events(api, t.id, "merge")] == ["aico"]
+        assert api.situation("risk", t.id)["task"]["merged_into"] == {"world": "risk", "id": pattern.id}
+    assert len(api.tasks()) == 7
+    m = api.metrics()
+    assert (m["open"], m["security_risks"], m["high_risks"], m["findings"]) == (5, 2, 3, 14)
+    assert api.post("/demo/events/E-DEFAULT-CRED").status_code == 409
+
+
+def test_ac13_mgmt_exposed_event_makes_point_task(api):
+    out = trigger(api, "E-MGMT-EXPOSED")
+    # 只覆盖 2 个站点，不到模式的阈值
+    assert [(c["title"], c["scope"], c["subject_name"], c["level"]) for c in out["new_tasks"]] == [
+        ("管理面暴露在公网", "point", "南京站点", "high")
+    ]
+    assert out["absorbed_tasks"] == [] and out["merged_tasks"] == []
+    f = api.members(api.task("管理面暴露在公网", "南京站点"))[0]
+    assert (round(f.impact, 2), f.score) == (0.76, 76.0)
+    assert api.task("管理面暴露在公网", "集团总部").status == "open"
+    m = api.metrics()
+    assert (m["open"], m["security_risks"], m["high_risks"]) == (7, 4, 4)
+
+
+def test_ac13_link_down_after_fix(api):
+    old = api.task("上联冗余失效")
+    approve(api, old.id)
+    assert available(api)["E-LINK-DOWN"] is True
+    new = trigger(api, "E-LINK-DOWN", api.li)["new_tasks"]  # 李经理也可以触发
+    assert len(new) == 1 and new[0]["title"] == "上联冗余失效" and new[0]["id"] != old.id
+    assert next(t for t in api.tasks() if t.id == old.id).status == "done"
+    assert api.task("上联冗余失效").status == "open"
+
+
+def test_ac13_value_event_makes_pattern_task(api):
+    point = api.task("Wi-Fi 6 改造机会", "集团总部")
+    out = trigger(api, "E-AP-REPLACED")
+    ap = api.device("AP-71-01")
+    assert (ap.model, ap.wifi_standard) == ("AP-510", "wifi5")
+    # 机会覆盖到第 3 个站点：集团总部的点状任务和广州的线索并入模式任务
+    assert [(c["flow"], c["title"], c["scope"], c["subject_name"], c["grade"], c["score"], c["site_count"]) for c in out["new_tasks"]] == [
+        ("value", "Wi-Fi 6 改造机会", "pattern", "BIT公司", "A", 4.05, 3)
+    ]
+    assert [c["id"] for c in out["absorbed_tasks"]] == [point.id]
+    task = api.task("Wi-Fi 6 改造机会", "BIT公司")
+    assert {(f.found_by, f.evaluated_by) for f in api.members(task)} == {("inspection", "value")}
+    assert task.scoring["parts"] == {
+        "customer_value": 4,
+        "urgency": 5,
+        "feasibility": 4,
+        "orientation": 3,
+        "ap_total": 8,
+        "ap_wifi5": 6,
+    }
+    assert len([t for t in api.tasks() if t.flow == "risk"]) == 5  # 备件固件等于基线，没有新增风险
+    m = api.metrics()
+    assert (m["open"], m["value_ops"], m["leads"], m["security_risks"], m["high_risks"]) == (6, 1, 0, 3, 3)
+    assert api.post("/demo/events/E-AP-REPLACED").status_code == 409
+
+    api.post(f"/tasks/{task.id}/start")
+    assert api.post(f"/tasks/{task.id}/decide", {"decision": "dismiss", "note": "客户暂无预算"}).status_code == 200
+    t = api.task("Wi-Fi 6 改造机会", "BIT公司")
+    assert (t.status, t.resolution) == ("done", "dismissed")
+    assert member_status(api, t) == ["decided"] * 3
+    with api.session() as s:
+        assert aico.dispatch(s).new_tasks == []
+
+
+def test_ac13_both_users_see_the_same_event_result(api):
+    out = trigger(api, "E-AP-REPLACED", api.li)
+    assert [(c["scope"], c["grade"]) for c in out["new_tasks"]] == [("pattern", "A")]
+    assert len(out["absorbed_tasks"]) == 1 and out["leads"] == 0
+    assert api.metrics(api.li) == api.metrics(api.chen)
+
+
+def test_ac14_demo_reset(api):
+    approve(api, api.task("上联冗余失效").id)
+    api.post("/demo/events/E-DEFAULT-CRED")
+    api.say("risk", api.task("管理面暴露在公网").id, "为什么")
+    api.say("kanban", None, "只看安全风险")
+    assert api.post("/demo/reset", user=api.li).status_code == 200
+
+    assert seed_rows(api) == SEED_TASKS
+    assert api.metrics() == SEED_METRICS
+    with api.session() as s:
+        assert list(s.scalars(select(Conversation))) == []
+    for world in ("kanban", "risk"):
+        assert api.get("/aico/conversations", world=world).json() == []

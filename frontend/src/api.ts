@@ -1,0 +1,362 @@
+// 后端接口（SPEC 第 11 节）的类型和调用。界面没有自己的数据，全部来自这里。
+
+/** lead 是线索池里的一条线索：在「价值」入口里，但主体不是任务 */
+export type World = 'risk' | 'value' | 'lead' | 'tenant' | 'site' | 'device' | 'agent'
+export type AnyWorld = World | 'kanban'
+
+export interface UserInfo {
+  id: number
+  name: string
+  title: string
+  /** engineer | manager：经理另外负责线索池 */
+  role: 'engineer' | 'manager'
+  org_name: string
+}
+
+export interface Card {
+  id: number
+  flow: 'risk' | 'value'
+  /** point：主体是站点；pattern：主体是租户 */
+  scope: 'point' | 'pattern'
+  category: string | null
+  level: string | null
+  /** 价值任务的分级 */
+  grade: string | null
+  /** 风险任务是成员里最高的风险分，价值任务是商机得分 */
+  score: number | null
+  title: string
+  subject_type: 'site' | 'tenant'
+  subject_name: string
+  site_count: number
+  member_count: number
+  pending_sites: number
+  status: 'open' | 'processing' | 'done'
+  resolution: string | null
+  merged_into: number | null
+  rejected: boolean
+}
+
+/** 一个模拟事件的结果：新推送的任务、并入了新事态的已有任务、并入模式任务后关闭的点状任务、只列为线索的机会数 */
+export interface EventResult {
+  new_tasks: Card[]
+  merged_tasks: Card[]
+  absorbed_tasks: Card[]
+  leads: number
+}
+
+export interface Metric {
+  key: string
+  label: string
+  value: number
+  /** 数任务的指标：它数到的任务卡片，点击后就地高亮 */
+  item_ids: number[] | null
+  /** 不在看板上的指标：点击后进入的世界；id 为空是进入该入口的第一项 */
+  link: { world: World; id: number | string | null } | null
+}
+
+export interface KanbanData {
+  metrics: Metric[]
+  columns: Record<'open' | 'processing' | 'done', Card[]>
+  emphasis: { item_ids: number[]; metric_keys: string[] } | null
+  /** 可以直接点的建议问题 */
+  suggestions: string[]
+}
+
+export interface ObjectRow {
+  id: number
+  type: string
+  name: string
+  parent_name: string
+  /** 站点的关键性：core | important | general；其他对象为空 */
+  criticality: string | null
+  open_risks: number
+  open_values: number
+  leads: number
+}
+
+/** 线索池里的一项：没有推送成任务的机会 */
+export interface LeadRow {
+  id: number
+  title: string
+  site_id: number
+  site_name: string
+  score: number
+  grade: string
+}
+
+/** 线索事态里的线索块：allowed_ops 只有经理有 */
+export interface LeadBlock {
+  id: number
+  site_id: number
+  site_name: string
+  score: number
+  grade: string
+  found_by: string
+  evaluated_by: string
+  allowed_ops: string[]
+}
+
+export interface AgentRow {
+  id: string
+  name: string
+  layer: string
+  layer_label: string
+  description: string
+  tools: string[]
+}
+
+export interface Link {
+  world: World
+  id: number | string
+}
+
+export interface Fact {
+  key: string
+  label: string
+  value: string
+}
+
+export interface GraphNode {
+  id: string
+  label: string
+  kind: string
+  role?: string
+  highlight: boolean
+}
+
+export interface GraphEdge {
+  id: string
+  source: string
+  target: string
+  label: string
+  status: string
+}
+
+export interface Graph {
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+}
+
+export interface TimelineEvent {
+  id: number
+  actor_type: 'agent' | 'user'
+  actor_name: string
+  step: string
+  summary: string
+  created_at: string
+}
+
+/** 任务里的一个成员事态 */
+export interface Member {
+  id: number
+  name: string
+  link: Link
+  summary: string
+  rating: string
+  status: 'active' | 'resolved' | 'decided'
+  status_label: string
+  level: string | null
+  score: number | null
+}
+
+/** 一个站点的成员是一批；批次是否完成由成员是否还成立算出 */
+export interface Batch {
+  site_id: number
+  site_name: string
+  criticality: string
+  criticality_label: string
+  stage: number
+  pending: boolean
+  /** 建议顺序里的下一批 */
+  suggested: boolean
+  members: Member[]
+}
+
+export interface TaskBlock {
+  id: number
+  flow: 'risk' | 'value'
+  scope: 'point' | 'pattern'
+  category: string | null
+  level: string | null
+  score: number | null
+  grade: string | null
+  merged_into: Link | null
+  batches: Batch[]
+  title: string
+  goal: string
+  status: 'open' | 'processing' | 'done'
+  resolution: string | null
+  found_by: string
+  evaluated_by: string
+  reject_count: number
+  last_reject_reason: string | null
+  note: string | null
+  proposed_action: { label: string; disruptive: boolean } | null
+  timeline: TimelineEvent[]
+  allowed_ops: string[]
+}
+
+export interface Emphasis {
+  fact_keys: string[]
+  node_ids: string[]
+  edge_ids: string[]
+  item_ids: string[]
+}
+
+export interface RelatedItem {
+  id: string
+  label: string
+  detail: string
+  link: Link | null
+}
+
+export interface Situation {
+  world: World
+  subject: { type: string; id: number | string; title: string; summary: string; facts: Fact[]; graph: Graph | null }
+  task: TaskBlock | null
+  lead: LeadBlock | null
+  focus: {
+    conversation_id: number
+    turn_id: number
+    text: string
+    /** 当时那一轮的回答 */
+    reply: string
+    /** 按当前事实的回答：材料没变时是当时的回答，变了就是重算出来的 */
+    answer: string
+    /** 这一轮之后事实变了 */
+    changed: boolean
+    /** 这一轮是不是主体的当前焦点；按轮查看旧的一轮时为假 */
+    latest: boolean
+    intent: string
+  } | null
+  emphasis: Emphasis | null
+  related: { group: string; items: RelatedItem[] }[]
+  advice: Advice
+  /** 有焦点时，主体默认的说明和建议；界面上可以切回原文、展开完整的处置说明 */
+  default: { summary: string; advice: Advice } | null
+  /** 可以直接点的建议问题；问过的类型不再出现 */
+  suggestions: string[]
+}
+
+export interface Advice {
+  summary: string
+  explanation: string
+  steps: { text: string; link: Link | null }[]
+}
+
+export interface Conversation {
+  id: number
+  world: AnyWorld
+  title: string
+  is_current: boolean
+  turn_count: number
+  created_at: string
+  last_turn_at: string | null
+}
+
+export interface Turn {
+  id: number
+  conversation_id: number
+  world: AnyWorld
+  subject_type: string
+  subject_id: string | null
+  subject_title: string
+  text: string
+  reply: string
+  kind: 'focus' | 'answer' | 'out_of_scope' | 'unrecognized' | 'reset'
+  /** 这一轮的理解和措辞各走的哪条路径：llm、rule（规则匹配）、template（模板文字） */
+  via: { understand: 'llm' | 'rule'; compose: 'llm' | 'template' } | null
+  created_at: string
+}
+
+export interface SayResult {
+  conversation: Conversation
+  turn: Turn
+  situation?: Situation
+  emphasis?: KanbanData['emphasis']
+}
+
+export interface DemoEvent {
+  id: string
+  name: string
+  flow: 'risk' | 'value'
+  available: boolean
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+let userId: number | null = null
+
+export function setApiUser(id: number | null) {
+  userId = id
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (userId !== null) headers['X-User-Id'] = String(userId)
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const data = await res.json()
+      if (typeof data.detail === 'string') detail = data.detail
+    } catch {
+      // 响应体不是 JSON 时保留状态文本
+    }
+    throw new ApiError(res.status, detail)
+  }
+  return res.json() as Promise<T>
+}
+
+const get = <T>(path: string) => request<T>('GET', path)
+const post = <T>(path: string, body: unknown = {}) => request<T>('POST', path, body)
+
+export const api = {
+  bootstrap: () => get<{ users: UserInfo[]; default_user_id: number; aico_model: string | null }>('/bootstrap'),
+  // turnId：按轮查看，按那一轮的筛选高亮
+  kanban: (turnId: number | null = null) => get<KanbanData>(turnId === null ? '/kanban' : `/kanban?turn_id=${turnId}`),
+  tasks: (flow: 'risk' | 'value') => get<Card[]>(`/tasks?flow=${flow}`),
+  leads: () => get<LeadRow[]>('/leads'),
+  convertLead: (id: number) => post<Situation>(`/leads/${id}/convert`),
+  shelveLead: (id: number) => post<{ ok: boolean }>(`/leads/${id}/shelve`),
+  objects: (type: 'tenant' | 'site' | 'device') => get<ObjectRow[]>(`/objects?type=${type}`),
+  agents: () => get<AgentRow[]>('/agents'),
+  // turnId：按轮查看，返回那一轮回答下的事态
+  situation: (world: World, id: number | string, turnId: number | null = null) =>
+    get<Situation>(
+      `/situations?world=${world}&id=${encodeURIComponent(String(id))}${turnId === null ? '' : `&turn_id=${turnId}`}`,
+    ),
+
+  conversations: (world: AnyWorld) => get<Conversation[]>(`/aico/conversations?world=${world}`),
+  newConversation: (world: AnyWorld) => post<Conversation>('/aico/conversations', { world }),
+  selectConversation: (id: number) => post<Conversation>(`/aico/conversations/${id}/select`),
+  turns: (id: number) => get<Turn[]>(`/aico/conversations/${id}/turns`),
+  // turnId：在按轮查看的页面上追问，承接正在看的那一轮
+  say: (world: AnyWorld, subjectId: number | string | null, text: string, turnId: number | null = null) =>
+    post<SayResult>('/aico', { world, subject_id: subjectId, text, turn_id: turnId }),
+  resetFocus: (world: AnyWorld, subjectId: number | string | null) =>
+    post<{ situation?: Situation; emphasis?: null }>('/aico/reset', { world, subject_id: subjectId }),
+
+  start: (id: number) => post<Situation>(`/tasks/${id}/start`),
+  approve: (id: number, note: string, siteIds: number[] | null) =>
+    post<Situation>(`/tasks/${id}/approve`, siteIds ? { note, site_ids: siteIds } : { note }),
+  reject: (id: number, reason: string) => post<Situation>(`/tasks/${id}/reject`, { reason }),
+  decide: (id: number, decision: 'adopt' | 'dismiss', note: string) =>
+    post<Situation>(`/tasks/${id}/decide`, { decision, note }),
+
+  demoEvents: () => get<DemoEvent[]>('/demo/events'),
+  triggerEvent: (id: string) => post<EventResult>(`/demo/events/${id}`),
+  demoReset: () => post<{ ok: boolean }>('/demo/reset'),
+}
