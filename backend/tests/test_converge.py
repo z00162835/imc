@@ -36,7 +36,7 @@ def test_ac17_new_finding_merges_into_open_point_task(api):
     result = api.change("SW-ACC-21", default_credential=True)
     assert result.new_tasks == [] and [t.id for t in result.merged_tasks] == [task.id]
     assert {f.object_id for f in api.members(task)} == {api.device("SW-CORE-21").id, api.device("SW-ACC-21").id}
-    assert len(api.tasks()) == 6
+    assert len(api.tasks()) == 11
     assert len(merge_events(api, task.id)) == 1 and "SW-ACC-21" in merge_events(api, task.id)[0]
     t = api.task("使用出厂默认口令", "南京站点")
     assert (t.title, t.goal, t.subject_id, t.level) == (task.title, task.goal, task.subject_id, "high")
@@ -96,7 +96,7 @@ def test_ac18_batches_follow_suggested_order(api):
     ]
     assert any("广州站点、杭州站点、武汉站点 → 上海站点、南京站点 → 集团总部" in s["text"] for s in sit["advice"]["steps"])
     # 动作不中断业务的任务只有一个阶段
-    assert [b["stage"] for b in api.situation("risk", api.task("上联冗余失效").id)["task"]["batches"]] == [1]
+    assert [b["stage"] for b in api.situation("risk", api.task("上联冗余失效", "集团总部").id)["task"]["batches"]] == [1]
 
 
 def test_ac18_approve_executes_only_the_approved_batch(api):
@@ -154,6 +154,12 @@ RISK_RATINGS = {
     ("R-VER-01", "SW-CORE-61"): (0.30, 15.0, "low"),
     ("R-VER-01", "SW-ACC-41"): (0.20, 10.0, "low"),
     ("R-VER-01", "SW-ACC-71"): (0.20, 10.0, "low"),
+    ("R-SEC-01", "JOY-SZ-FW"): (0.62, 62.5, "high"),
+    ("R-AVL-01", "JOY-SH-CORE"): (0.55, 43.8, "medium"),
+    ("R-SEC-02", "JOY-HZ-ACC1"): (0.16, 14.4, "medium"),
+    ("R-VER-01", "JOY-GD-CORE"): (0.68, 34.2, "medium"),
+    ("R-VER-01", "JOY-GZ-CORE"): (0.32, 16.0, "low"),
+    ("R-VER-01", "JOY-CD-CORE"): (0.32, 16.0, "low"),
 }
 
 
@@ -179,11 +185,19 @@ def test_ac19_site_criticality_and_formula_are_shown(api):
         "成都站点": "general",
         "杭州站点": "general",
         "武汉站点": "general",
+        "Joy总部数据中心": "core",
+        "华南配送中心": "important",
+        "华东配送中心": "important",
+        "深圳海岸城店": "important",
+        "上海南京路店": "important",
+        "广州北京路店": "general",
+        "成都春熙路店": "general",
+        "杭州湖滨社区店": "general",
     }
     facts = {f["key"]: f["value"] for f in api.situation("site", api.site("深圳研发中心").id)["subject"]["facts"]}
     assert facts["criticality"] == "核心（BIA 80.5）"
 
-    task = api.task("管理面暴露在公网")
+    task = api.task("管理面暴露在公网", "集团总部")
     for user in (api.chen, api.li):  # 风险评分不读伙伴导向，两类用户看到的一样
         sit = api.situation("risk", task.id, user)
         assert "严重度 100（严重）× 影响面 0.94（大；站点 BIA 94 ÷ 100 × 影响半径 1.00）= 风险分 94.0，查矩阵为高" in sit["advice"]["explanation"]
@@ -195,11 +209,17 @@ def test_ac19_site_criticality_and_formula_are_shown(api):
 
 
 def test_ac19_opportunity_score(api):
-    task = api.task("Wi-Fi 6 改造机会")
+    task = api.task("Wi-Fi 6 改造机会", "集团总部")
     assert (task.score, task.grade) == (3.5, "B")
     sit = api.situation("value", task.id)
+    facts = {f["key"]: f["value"] for f in sit["subject"]["facts"]}
+    assert (facts["score"], facts["grade"]) == ("3.5", "B 级")
+    assert "商机得分 3.5（B 级）" in sit["advice"]["summary"]
+    assert "客户价值 3：集团总部的 6 台 AP 里有 4 台是 Wi-Fi 5。" in [x["text"] for x in sit["advice"]["steps"]]
     assert "商机得分 = 客户价值 3 × 30% + 紧迫度 5 × 25% + 成交可行性 3 × 25% + 伙伴导向匹配度 3 × 20% = 3.5，B 级" in sit["advice"]["explanation"]
     assert sit["task"]["batches"][0]["members"][0]["name"] == "集团总部"
+    joy = api.task("Wi-Fi 6 改造机会", "深圳海岸城店")
+    assert (joy.score, joy.grade) == (3.3, "B")
 
 
 # ---------------------------------------------------------------- AC-20 线索和可见性
@@ -244,10 +264,14 @@ def pool(api, user=None):
 
 def test_ac21_lead_pool(api):
     lead = lead_of(api)
-    expected = [{"id": lead.id, "title": "Wi-Fi 6 改造机会", "site_id": api.site("广州站点").id, "site_name": "广州站点", "score": 2.8, "grade": "C"}]
+    joy = next(f for f in api.findings() if f.task_id is None and f.site_id == api.site("杭州湖滨社区店").id)
+    expected = [
+        {"id": lead.id, "title": "Wi-Fi 6 改造机会", "site_id": api.site("广州站点").id, "site_name": "广州站点", "tenant_name": "BIT公司", "score": 2.8, "grade": "C"},
+        {"id": joy.id, "title": "Wi-Fi 6 改造机会", "site_id": joy.site_id, "site_name": "杭州湖滨社区店", "tenant_name": "Joy公司", "score": 2.8, "grade": "C"},
+    ]
     assert pool(api) == expected and pool(api, api.li) == expected
     sites = {o["name"]: o["leads"] for o in api.get("/objects", type="site").json()}
-    assert sites["广州站点"] == 1 and sum(sites.values()) == 1
+    assert sites["广州站点"] == 1 and sites["杭州湖滨社区店"] == 1 and sum(sites.values()) == 2
     assert api.get("/objects", type="tenant").json()[0]["leads"] == 1
 
     sit = api.situation("lead", lead.id)
@@ -266,15 +290,15 @@ def test_ac21_lead_pool(api):
     out = api.say("lead", lead.id, "为什么")
     assert out["turn"]["kind"] == "focus" and "2.8" in out["turn"]["reply"]
     assert out["situation"]["emphasis"]["node_ids"] == [f"device:{api.device('AP-41-01').id}"]
-    assert api.say("lead", lead.id, "今天天气怎么样")["turn"]["kind"] == "unrecognized"
-    assert (api.task_state(), api.facts()) == (tasks, facts) and len(pool(api)) == 1
+    assert api.say("lead", lead.id, "今天天气怎么样")["turn"]["kind"] == "clarify"
+    assert (api.task_state(), api.facts()) == (tasks, facts) and len(pool(api)) == 2
 
 
 def test_ac21_engineer_cannot_convert_or_shelve(api):
     lead = lead_of(api)
     for op in ("convert", "shelve"):
         assert api.post(f"/leads/{lead.id}/{op}").status_code == 403
-    assert len(pool(api)) == 1 and len(api.tasks()) == 6
+    assert len(pool(api)) == 2 and len(api.tasks()) == 11
     assert api.post("/leads/999/convert", user=api.li).status_code == 404
     risk_finding = next(f for f in api.findings() if f.definition_id == "R-SEC-01")
     assert api.post(f"/leads/{risk_finding.id}/convert", user=api.li).status_code == 404
@@ -292,7 +316,8 @@ def test_ac21_manager_converts_lead(api):
         ev = [(e.actor_type, e.step) for e in s.scalars(select(Event).where(Event.task_id == task.id).order_by(Event.id))]
     assert ev == [("agent", "push"), ("user", "convert")]
     m = api.metrics()
-    assert pool(api) == [] and (m["value_ops"], m["leads"], m["open"]) == (2, 0, 7)
+    assert [x["site_name"] for x in pool(api)] == ["杭州湖滨社区店"]
+    assert (m["value_ops"], m["leads"], m["open"]) == (3, 1, 12)
     assert api.post(f"/leads/{lead.id}/convert", user=api.li).status_code == 409
     assert api.get("/situations", world="lead", id=lead.id).status_code == 404
     with api.session() as s:
@@ -325,9 +350,9 @@ def test_ac21_manager_shelves_lead(api):
 
         result = aico.dispatch(s)
         assert result.new_tasks == [] and result.leads == []
-    assert pool(api) == [] and api.metrics()["leads"] == 0 and len(api.tasks()) == 6
+    assert [x["site_name"] for x in pool(api)] == ["杭州湖滨社区店"] and api.metrics()["leads"] == 1 and len(api.tasks()) == 11
     assert api.post(f"/leads/{lead.id}/shelve", user=api.li).status_code == 409
     # 搁置的线索不再参与归并：机会只覆盖集团总部和武汉两个站点，不合成模式任务
     out = api.post("/demo/events/E-AP-REPLACED").json()
     assert (out["new_tasks"], out["absorbed_tasks"], out["leads"]) == ([], [], 1)
-    assert [x["site_name"] for x in pool(api)] == ["武汉站点"]
+    assert [x["site_name"] for x in pool(api)] == ["杭州湖滨社区店", "武汉站点"]

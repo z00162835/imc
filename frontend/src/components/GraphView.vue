@@ -155,8 +155,8 @@ const flowKey = computed(() => props.graph.nodes.map((n) => n.id).join(','))
 .graph {
   height: 360px;
   border: 1px solid var(--imc-line);
-  border-radius: 8px;
-  background: #fbfcfe;
+  border-radius: var(--imc-radius);
+  background: var(--imc-bg);
 }
 
 .graph.cluster {

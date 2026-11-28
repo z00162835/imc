@@ -37,7 +37,7 @@ onMounted(async () => {
 <style scoped>
 .app {
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-columns: 84px minmax(0, 1fr);
   height: 100%;
 }
 
@@ -50,7 +50,7 @@ onMounted(async () => {
 
 .view {
   min-height: 0;
-  padding: 0 16px 16px;
+  padding: 4px 20px 20px;
 }
 
 .boot {

@@ -27,6 +27,8 @@ export interface Card {
   title: string
   subject_type: 'site' | 'tenant'
   subject_name: string
+  /** 任务所属租户。点状任务的主体是站点，租户名另外给出 */
+  tenant_name: string
   site_count: number
   member_count: number
   pending_sites: number
@@ -48,6 +50,11 @@ export interface Metric {
   key: string
   label: string
   value: number
+  /** 指标按口径分组：任务进度、风险、价值、在管范围；同组相邻 */
+  group: 'progress' | 'risk' | 'value' | 'scope'
+  group_label: string
+  /** 不为空时是另一张指标的细分（高、中、低是未完成风险的细分） */
+  parent: string | null
   /** 数任务的指标：它数到的任务卡片，点击后就地高亮 */
   item_ids: number[] | null
   /** 不在看板上的指标：点击后进入的世界；id 为空是进入该入口的第一项 */
@@ -80,6 +87,7 @@ export interface LeadRow {
   title: string
   site_id: number
   site_name: string
+  tenant_name: string
   score: number
   grade: string
 }
@@ -223,6 +231,11 @@ export interface Situation {
     reply: string
     /** 按当前事实的回答：材料没变时是当时的回答，变了就是重算出来的 */
     answer: string
+    /** 留下的一般原理。事实变化后仍是当时的那一句 */
+    principle?: string
+    /** 留下的概念句。事实变化后仍是当时的那一句 */
+    concept?: string
+    sources?: { title: string; url: string }[]
     /** 这一轮之后事实变了 */
     changed: boolean
     /** 这一轮是不是主体的当前焦点；按轮查看旧的一轮时为假 */
@@ -263,7 +276,17 @@ export interface Turn {
   subject_title: string
   text: string
   reply: string
-  kind: 'focus' | 'answer' | 'out_of_scope' | 'unrecognized' | 'reset'
+  /** 默认技能写下的一般原理。没有时为空 */
+  principle?: string
+  /** 模型根据外网摘录写成的概念句。没有或被丢掉时为空 */
+  concept?: string
+  /** 概念句留下时的摘录标题和链接，不含摘录正文 */
+  sources?: { title: string; url: string }[]
+  kind: 'focus' | 'answer' | 'out_of_scope' | 'clarify' | 'unrecognized' | 'reset'
+  /** 澄清轮的候选原文。其他轮为空数组 */
+  candidates?: { text: string; intent: string }[]
+  /** 这一轮做过的步骤，固定说法 */
+  steps?: { id: string; label: string }[]
   /** 这一轮的理解和措辞各走的哪条路径：llm、rule（规则匹配）、template（模板文字） */
   via: { understand: 'llm' | 'rule'; compose: 'llm' | 'template' } | null
   created_at: string
@@ -274,6 +297,8 @@ export interface SayResult {
   turn: Turn
   situation?: Situation
   emphasis?: KanbanData['emphasis']
+  /** 唯一命中已有对象时，打开那个世界的页面 */
+  navigate?: { world: 'device' | 'tenant' | 'site'; id: number; conversation_id: number } | null
 }
 
 export interface DemoEvent {
@@ -346,6 +371,57 @@ export const api = {
   // turnId：在按轮查看的页面上追问，承接正在看的那一轮
   say: (world: AnyWorld, subjectId: number | string | null, text: string, turnId: number | null = null) =>
     post<SayResult>('/aico', { world, subject_id: subjectId, text, turn_id: turnId }),
+  sayStream: async (
+    world: AnyWorld,
+    subjectId: number | string | null,
+    text: string,
+    turnId: number | null,
+    onStep: (step: { id: string; label: string }) => void,
+  ): Promise<SayResult> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (userId !== null) headers['X-User-Id'] = String(userId)
+    const res = await fetch('/api/aico/stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ world, subject_id: subjectId, text, turn_id: turnId }),
+    })
+    if (!res.ok || !res.body) {
+      let detail = res.statusText
+      try {
+        const data = await res.json()
+        if (typeof data.detail === 'string') detail = data.detail
+      } catch {
+        // 流还没开始就失败时，响应体可能不是 JSON
+      }
+      throw new ApiError(res.status, detail)
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    let result: SayResult | null = null
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const item = JSON.parse(line) as {
+          event: string
+          step?: { id: string; label: string }
+          result?: SayResult
+          status?: number
+          message?: string
+        }
+        if (item.event === 'step' && item.step) onStep(item.step)
+        else if (item.event === 'done' && item.result) result = item.result
+        else if (item.event === 'error') throw new ApiError(item.status ?? 500, item.message || '回答失败')
+      }
+    }
+    if (!result) throw new ApiError(500, '没有收到回答')
+    return result
+  },
   resetFocus: (world: AnyWorld, subjectId: number | string | null) =>
     post<{ situation?: Situation; emphasis?: null }>('/aico/reset', { world, subject_id: subjectId }),
 

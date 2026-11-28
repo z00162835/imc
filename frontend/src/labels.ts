@@ -82,28 +82,48 @@ export function shortTime(iso: string | null): string {
   return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-/** 任务卡片上的「主体 · 范围」：点状任务写站点和设备数，模式任务写租户、站点数和设备数。 */
+/** 任务卡片上的「租户 · 主体 · 规模」。模式任务的主体就是租户，不重复写。 */
 export function whereOf(card: {
   flow: string
   scope: string
   subject_name: string
+  tenant_name: string
   site_count: number
   member_count: number
+  score?: number | null
   resolution: string | null
 }): string {
-  if (card.resolution === 'merged') return `${card.subject_name} · 已并入模式任务`
-  const parts = [card.subject_name]
+  const place = card.scope === 'point' ? `${card.tenant_name} · ${card.subject_name}` : card.tenant_name
+  if (card.resolution === 'merged') return `${place} · 已并入模式任务`
+  const parts = [place]
   if (card.scope === 'pattern') parts.push(`${card.site_count} 个站点`)
   if (card.flow === 'risk') parts.push(`${card.member_count} 台设备`)
+  if (card.flow === 'value' && card.score != null) parts.push(`商机得分 ${card.score}`)
   return parts.join(' · ')
 }
 
-/** 任务卡片和列表上的标签：范围、类别、等级或分级。 */
+/** 看板卡片上的一个标签：退回或已并入优先，否则是等级或分级。 */
+export function kanbanTag(card: {
+  level: string | null
+  grade: string | null
+  score?: number | null
+  rejected: boolean
+  resolution: string | null
+}): { text: string; type: TagType } | null {
+  if (card.rejected) return { text: '已退回', type: 'warning' }
+  if (card.resolution === 'merged') return { text: '已并入', type: 'info' }
+  if (card.level) return { text: `等级${LEVEL_LABEL[card.level]}`, type: levelTag(card.level) }
+  if (card.grade) return { text: card.score != null ? `${card.grade} 级 · ${card.score}` : `${card.grade} 级`, type: 'success' }
+  return null
+}
+
+/** 任务列表上的标签：范围、类别、等级或分级。 */
 export function cardTags(card: {
   scope: string
   category: string | null
   level: string | null
   grade: string | null
+  score?: number | null
   rejected: boolean
   resolution: string | null
 }): { text: string; type: TagType }[] {
@@ -113,6 +133,6 @@ export function cardTags(card: {
   if (card.scope === 'pattern') tags.push({ text: '模式', type: 'primary' })
   if (card.category) tags.push({ text: CATEGORY_LABEL[card.category], type: categoryTag(card.category) })
   if (card.level) tags.push({ text: `等级${LEVEL_LABEL[card.level]}`, type: levelTag(card.level) })
-  if (card.grade) tags.push({ text: `${card.grade} 级`, type: 'success' })
+  if (card.grade) tags.push({ text: card.score != null ? `${card.grade} 级 · ${card.score}` : `${card.grade} 级`, type: 'success' })
   return tags
 }

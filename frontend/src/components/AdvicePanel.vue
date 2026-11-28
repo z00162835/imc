@@ -217,7 +217,7 @@ function reject() {
   margin-top: 10px;
   padding: 8px 10px;
   border: 1px dashed var(--imc-line);
-  border-radius: 6px;
+  border-radius: var(--imc-radius);
 }
 
 .full summary {

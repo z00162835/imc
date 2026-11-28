@@ -144,7 +144,7 @@ def test_ac22_terms_are_explained_not_matched_as_views(api):
 
 
 def test_ac22_pattern_task_scoped_questions(api):
-    t = api.task("固件低于基线")
+    t = api.task("固件低于基线", "BIT公司")
     out = ask(api, "risk", t.id, "南京为什么是中")
     sit = out["situation"]
     assert intent_of(out) == "level"
@@ -164,7 +164,7 @@ def test_ac22_pattern_task_scoped_questions(api):
 
 
 def test_ac22_value_and_lead_questions(api):
-    v = api.task("Wi-Fi 6 改造机会")
+    v = api.task("Wi-Fi 6 改造机会", "集团总部")
     for text, intent in [("这个机会是什么", "what"), ("为什么是 B 级", "level"), ("怎么算的得分", "calc"),
                          ("怎么处理", "how"), ("采纳后会怎样", "after"), ("谁发现的", "who")]:
         assert intent_of(ask(api, "value", v.id, text)) == intent
@@ -183,7 +183,7 @@ def test_ac22_value_and_lead_questions(api):
 
 def test_ac22_other_worlds(api):
     tid, hq = api.tenant().id, api.site("集团总部").id
-    first = f"task:{api.task('管理面暴露在公网').id}"
+    first = f"task:{api.task('管理面暴露在公网', '集团总部').id}"
     for world, sid in (("tenant", tid), ("site", hq)):
         out = ask(api, world, sid, "先处理哪个")
         assert intent_of(out) == "order" and out["situation"]["emphasis"]["item_ids"] == [first]
@@ -195,10 +195,10 @@ def test_ac22_other_worlds(api):
     assert intent_of(out) == "what" and "world.apply_action" in out["turn"]["reply"]
 
     out = ask(api, "kanban", None, "今天先做什么")
-    assert out["turn"]["kind"] == "focus" and out["emphasis"] == {"item_ids": [api.task("管理面暴露在公网").id], "metric_keys": []}
+    assert out["turn"]["kind"] == "focus" and out["emphasis"] == {"item_ids": [api.task("管理面暴露在公网", "集团总部").id], "metric_keys": []}
     assert api.get("/kanban").json()["emphasis"] == out["emphasis"]
     # 「先做什么」之后再筛选：从全部卡片开始
-    assert len(api.say("kanban", None, "只看安全风险")["emphasis"]["item_ids"]) == 3
+    assert len(api.say("kanban", None, "只看安全风险")["emphasis"]["item_ids"]) == 5
     # Kanban 上问术语：只回答，不改高亮
     before = api.get("/kanban").json()["emphasis"]
     out = api.say("kanban", None, "BIA 是什么")
@@ -218,10 +218,25 @@ class FakeModel:
         self.calls = []
 
     def complete(self, system, user):
-        step = "understand" if system is aico_llm.UNDERSTAND_PROMPT else "compose"
+        if system is aico_llm.ROUTE_PROMPT:
+            step = "route"
+        elif system is aico_llm.UNDERSTAND_PROMPT:
+            step = "understand"
+        elif system is aico_llm.COMPOSE_PROMPT:
+            step = "compose"
+        elif system is aico_llm.PRINCIPLE_PROMPT:
+            step = "principle"
+        else:
+            step = "skill"
         self.calls.append((step, user))
         if step in self.fail:
             raise aico_llm.LlmError("超时")
+        if step == "route":
+            return {"route": "loop"}
+        if step == "principle":
+            return {"principle": ""}
+        if step == "skill":
+            return {"kind": "unclear"}
         return self.understood if step == "understand" else self.written
 
 
@@ -229,11 +244,11 @@ GOOD = {"reply": "南京的 SW-CORE-21 定为中，是因为这类问题严重�
 
 
 def test_ac23_model_understands_and_writes(api):
-    t = api.task("固件低于基线")
+    t = api.task("固件低于基线", "BIT公司")
     model = FakeModel({"kind": "ask", "intent": "level", "objects": ["南京站点"]}, GOOD)
     aico_llm.use(model)
     # 这句话规则匹配不出来，要靠模型理解
-    out = check_contract(api, "risk", t.id, "南京那台咋才算个中啊")
+    out = check_contract(api, "risk", t.id, "那台咋才算个中啊")
     sit = out["situation"]
     assert out["turn"]["kind"] == "focus" and out["turn"]["via"] == {"understand": "llm", "compose": "llm"}
     assert sit["focus"]["intent"] == "level"
@@ -243,12 +258,13 @@ def test_ac23_model_understands_and_writes(api):
     # 文字是模型写的
     assert out["turn"]["reply"] == sit["focus"]["answer"] == GOOD["reply"]
     assert sit["subject"]["summary"] == GOOD["summary"] and sit["advice"]["summary"] == GOOD["advice"]
-    # 模型只拿到后端给的材料：理解时是问题类型和对象名，措辞时是算好的事实
-    (_, understand_input), (_, compose_input) = model.calls
+    # 模型只拿到后端给的材料：理解时是问题类型和对象名，措辞时是算好的事实，原理另一次
+    (_, _route_input), (_, understand_input), (_, compose_input), (principle_step, _) = model.calls
     assert "南京站点" in understand_input and '"level"' in understand_input
     assert "严重度 50（一般）× 影响面 0.65" in compose_input
-    # 读取事态不调用模型
-    assert api.situation("risk", t.id) == sit and len(model.calls) == 2
+    assert principle_step == "principle"
+    # 读取事态不调用模型。调用依次是路由、理解、措辞、一般原理
+    assert api.situation("risk", t.id) == sit and len(model.calls) == 4
 
 
 @pytest.mark.parametrize(
@@ -261,9 +277,9 @@ def test_ac23_model_understands_and_writes(api):
     ],
 )
 def test_ac23_ungrounded_text_falls_back_to_template(api, written):
-    t = api.task("固件低于基线")
+    t = api.task("固件低于基线", "BIT公司")
     aico_llm.use(FakeModel({"kind": "ask", "intent": "level", "objects": ["南京站点"]}, written))
-    out = api.say("risk", t.id, "南京那台咋才算个中啊")
+    out = api.say("risk", t.id, "那台咋才算个中啊")
     assert out["turn"]["via"] == {"understand": "llm", "compose": "template"}
     assert out["turn"]["reply"].startswith("SW-CORE-21 的等级是中：严重度 50（一般）× 影响面 0.65")
     assert out["situation"]["subject"]["summary"] == "设备固件版本低于该型号的推荐基线。SW-CORE-21 上定为中：严重度一般，影响面大。"
@@ -284,13 +300,13 @@ def test_ac23_model_errors_fall_back_to_rules(api):
 @pytest.mark.parametrize(
     "understood,kind",
     [
-        ({"kind": "ask", "intent": "weather"}, "unrecognized"),  # 表外的类型
-        ({"kind": "ask", "intent": "rank"}, "unrecognized"),  # 别的世界的类型
-        ({"kind": "ask", "intent": "term", "term": "MTBF"}, "unrecognized"),  # 表外的术语
-        ({"kind": "ask", "intent": "object", "objects": ["SW-CORE-99"]}, "unrecognized"),  # 不存在的对象
-        ({"kind": "unclear"}, "unrecognized"),
+        ({"kind": "ask", "intent": "weather"}, "clarify"),  # 表外的类型
+        ({"kind": "ask", "intent": "rank"}, "clarify"),  # 别的世界的类型
+        ({"kind": "ask", "intent": "term", "term": "MTBF"}, "clarify"),  # 表外的术语
+        ({"kind": "ask", "intent": "object", "objects": ["SW-CORE-99"]}, "clarify"),  # 不存在的对象
+        ({"kind": "unclear"}, "clarify"),
         ({"kind": "out_of_scope"}, "out_of_scope"),
-        ({}, "unrecognized"),
+        ({}, "clarify"),
     ],
 )
 def test_ac23_model_cannot_leave_the_closed_set(api, understood, kind):
@@ -300,14 +316,14 @@ def test_ac23_model_cannot_leave_the_closed_set(api, understood, kind):
     aico_llm.use(FakeModel(understood, GOOD))
     out = check_contract(api, "risk", t.id, "帮我把这个任务直接批了")
     assert out["turn"]["kind"] == kind and out["situation"] == before
-    if kind == "unrecognized":
-        assert "可以试试" in out["turn"]["reply"]
+    if kind == "clarify":
+        assert out["turn"]["reply"].startswith("请选一句，或选其他后自己写。")
 
 
 def test_ac23_model_on_kanban_and_reset(api):
     aico_llm.use(FakeModel({"kind": "ask", "intent": "filter", "category": "security", "objects": ["集团总部"]}, GOOD))
-    out = api.say("kanban", None, "总部那边安全上有啥事")
-    assert out["emphasis"]["item_ids"] == [api.task("管理面暴露在公网").id]
+    out = api.say("kanban", None, "那边有啥事")
+    assert out["emphasis"]["item_ids"] == [api.task("管理面暴露在公网", "集团总部").id]
     aico_llm.use(FakeModel({"kind": "reset"}, GOOD))
     out = api.say("kanban", None, "算了都不看了")
     assert out["turn"]["kind"] == "reset" and out["emphasis"] is None
@@ -377,7 +393,7 @@ def test_ac25_suggestions_are_understood(api):
     """每个世界的建议问题都能被规则识别。"""
     lead = api.get("/leads").json()[0]["id"]
     subjects = [
-        ("risk", uplink_task(api).id), ("risk", api.task("固件低于基线").id), ("value", api.task("Wi-Fi 6 改造机会").id),
+        ("risk", uplink_task(api).id), ("risk", api.task("固件低于基线", "BIT公司").id), ("value", api.task("Wi-Fi 6 改造机会", "集团总部").id),
         ("lead", lead), ("tenant", api.tenant().id), ("site", api.site("集团总部").id),
         ("device", api.device("SW-CORE-01").id), ("agent", "inspection"),
     ]
@@ -407,52 +423,69 @@ def test_ac25_follow_ups_and_clarification(api):
     assert sit["suggestions"] == ["这是什么问题", "怎么处理", "审核通过后会发生什么", "不处理会怎样"]
     sit = api.say("risk", t.id, "怎么处理")["situation"]
     assert sit["suggestions"] == ["这是什么问题", "审核通过后会发生什么", "不处理会怎样", "谁发现的"]
-    # 没听懂：给出澄清和还没问过的建议问题，焦点不变
+    # 对不上：写成澄清轮，候选是还没问过的建议问题，焦点不变
     out = api.say("risk", t.id, "今天天气怎么样")
-    assert out["turn"]["kind"] == "unrecognized" and out["situation"] == sit
-    assert out["turn"]["reply"] == "没听明白这句话想问什么。可以试试：「这是什么问题」「审核通过后会发生什么」「不处理会怎样」。"
+    assert out["turn"]["kind"] == "clarify" and out["situation"] == sit
+    assert out["turn"]["reply"].startswith("请选一句，或选其他后自己写。")
+    for text in ("这是什么问题", "审核通过后会发生什么", "不处理会怎样"):
+        assert text in [c["text"] for c in out["turn"]["candidates"]]
     # 处理中的任务先建议审核相关的问题
     api.post(f"/tasks/{t.id}/start")
     api.post("/aico/conversations", {"world": "risk"})
     assert api.situation("risk", t.id)["suggestions"][:2] == ["为什么是高风险", "审核通过后会发生什么"]
 
 
-def test_ac23_openai_compatible_client(monkeypatch):
-    import httpx
+def test_ac23_anthropic_compatible_client(monkeypatch):
+    import anthropic
 
     sent = []
 
-    def respond(*replies):
+    class Text:
+        def __init__(self, text):
+            self.type = "text"
+            self.text = text
+
+    class Message:
+        def __init__(self, text):
+            self.content = [Text(text)]
+
+    def script(*replies):
         queue = list(replies)
 
-        def post(url, json, headers, timeout):
-            sent.append((url, json, headers))
+        def create(**kwargs):
+            sent.append(kwargs)
             reply = queue.pop(0)
             if isinstance(reply, Exception):
                 raise reply
-            status, body = reply
-            return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+            return Message(reply)
 
-        monkeypatch.setattr(httpx, "post", post)
+        return create
 
-    def content(text):
-        return {"choices": [{"message": {"content": text}}]}
-
-    model = aico_llm.OpenAICompatible("https://example.invalid/v1/", "sk-secret", "demo-model")
-    respond((200, content('```json\n{"kind": "ask", "intent": "how"}\n```')))
+    model = aico_llm.AnthropicCompatible("https://example.invalid/", "sk-secret", "demo-model")
+    assert model.client.api_key == "sk-secret"
+    assert str(model.client.base_url).rstrip("/") == "https://example.invalid"
+    monkeypatch.setattr(model.client.messages, "create", script('```json\n{"kind": "ask", "intent": "how"}\n```'))
     assert aico_llm.understand(model, "怎么处理", {"world": "risk"}) == {"kind": "ask", "intent": "how"}
-    url, body, headers = sent[-1]
-    assert url == "https://example.invalid/v1/chat/completions" and headers == {"Authorization": "Bearer sk-secret"}
-    assert body["model"] == "demo-model" and "怎么处理" in body["messages"][1]["content"]
-    assert "tools" not in body  # 模型没有工具
+    body = sent[-1]
+    assert body["model"] == "demo-model" and "怎么处理" in body["messages"][0]["content"]
+    assert body["system"] is aico_llm.UNDERSTAND_PROMPT
+    assert body["max_tokens"] == 1024 and "temperature" not in body
+    assert [s.id for s in aico_llm.AICO.steps] == ["route", "understand", "task", "model", "lookup", "compose", "principle"]
+    assert "tools" not in body
+    assert [tool.name for tool in aico_llm.AICO.step("lookup").tools] == ["find", "describe", "web"]
+    assert [tool.name for tool in aico_llm.AICO.step("task").tools] == ["look"]
+    assert aico_llm.AICO.step("compose").tools == ()
 
-    # 服务不支持 response_format：去掉再试一次
-    respond((400, {"error": "unsupported"}), (200, content('{"reply": "好"}')))
+    monkeypatch.setattr(model.client.messages, "create", script('{"reply": "好"}'))
     assert aico_llm.compose(model, "怎么处理", "材料") == {"reply": "好"}
-    assert "response_format" not in sent[-1][1]
+    assert "tools" not in sent[-1] and "temperature" not in sent[-1]
 
-    for bad in ((500, {}), (200, content("不是 JSON")), (200, {"choices": []}), httpx.ReadTimeout("超时")):
-        respond(bad)
+    class Boom(anthropic.APIError):
+        def __init__(self):
+            Exception.__init__(self, "timeout")
+
+    for bad in (Boom(), "不是 JSON", ""):
+        monkeypatch.setattr(model.client.messages, "create", script(bad if isinstance(bad, Exception) else bad))
         with pytest.raises(aico_llm.LlmError) as e:
             aico_llm.compose(model, "怎么处理", "材料")
         assert "sk-secret" not in str(e.value)

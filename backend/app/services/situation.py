@@ -257,11 +257,13 @@ class Situations:
 
     def lead_row(self, f: Finding) -> dict[str, Any]:
         """线索池列表里的一项。"""
+        site = self.w.site(f.site_id)
         return {
             "id": f.id,
             "title": definitions.get(f.definition_id).name,
             "site_id": f.site_id,
-            "site_name": self.w.site(f.site_id).name,
+            "site_name": site.name,
+            "tenant_name": self.w.tenant(site.tenant_id).name,
             "score": f.score,
             "grade": f.scoring["grade"],
         }
@@ -717,7 +719,13 @@ class Situations:
             fact("goal", "目标", task.goal),
             fact("target", "主体", subject_name),
             fact("extent", "范围", self.extent(task)),
-        ] + [self.member_fact(f) for f in members]
+        ]
+        if task.flow == "value" and task.scoring:
+            facts += [
+                fact("score", "商机得分", num(task.score)),
+                fact("grade", "分级", f"{task.grade} 级"),
+            ]
+        facts += [self.member_fact(f) for f in members]
 
         refs = [{"type": "site", "id": s.id} for s in sites]
         related: list[dict[str, Any]] = []
@@ -760,6 +768,9 @@ class Situations:
         if task.flow == "risk" and len(sites) > 1:
             why = "动作会中断业务，先一般站点、后重要站点、最后核心站点，前一批验证通过再做下一批" if d.disruptive else "动作不中断业务，按风险分从高到低"
             steps.append({"text": f"建议的批次顺序：{self.order_text(task)}（{why}）。", "link": None})
+        if task.flow == "value" and task.scoring:
+            where = subject_name if task.scope == "point" else "成员站点"
+            steps = [{"text": line, "link": None} for line in self._value_parts(SCOPE_LABEL[task.scope], task.scoring, where)] + steps
         if task.last_reject_reason:
             steps.append({"text": f"上次不通过的原因：{task.last_reject_reason}", "link": None})
 
@@ -779,7 +790,8 @@ class Situations:
                     f"审核通过后由 {executor} 只对批准的站点执行，风险 Agent 复评。"
                 )
         else:
-            summary = f"机会说明：{d.description}由你决定采纳或不采纳。"
+            score = f"商机得分 {num(task.score)}（{task.grade} 级）。" if task.scoring else ""
+            summary = f"机会说明：{score}{d.description}由你决定采纳或不采纳。"
             if task.status == "done":
                 summary = f"这个机会已决定：{RESOLUTION_LABEL[task.resolution]}。"
 

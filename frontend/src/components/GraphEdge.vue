@@ -23,7 +23,7 @@ const geometry = computed(() => {
 
 const style = computed(() => {
   const d = props.data
-  const color = d?.down ? '#d64545' : d?.emphasis ? '#2f6fed' : '#9aa6b8'
+  const color = d?.down ? '#f03a3e' : d?.emphasis ? '#006fff' : '#a0a7b5'
   return {
     stroke: color,
     strokeWidth: d?.emphasis || d?.down ? 2.5 : 1.5,
@@ -33,7 +33,7 @@ const style = computed(() => {
 })
 
 const labelStyle = computed(() => ({
-  fill: props.data?.down ? '#d64545' : props.data?.emphasis ? '#2f6fed' : '#6b7686',
+  fill: props.data?.down ? '#f03a3e' : props.data?.emphasis ? '#006fff' : '#808893',
   fontSize: '11px',
   fontWeight: props.data?.emphasis || props.data?.down ? 600 : 400,
   opacity: props.data?.dim ? 0.3 : 1,
@@ -51,7 +51,7 @@ const labelStyle = computed(() => ({
     :label-y="geometry.labelY"
     :label-style="labelStyle"
     :label-show-bg="true"
-    :label-bg-style="{ fill: '#fbfcfe', opacity: data?.dim ? 0.3 : 0.95 }"
+    :label-bg-style="{ fill: '#f7f8fa', opacity: data?.dim ? 0.3 : 0.95 }"
     :label-bg-padding="[4, 2]"
     :label-bg-border-radius="3"
   />

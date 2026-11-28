@@ -15,7 +15,7 @@ def dev(api, *names):
 
 
 def uplink_task(api):
-    return api.task("上联冗余失效")
+    return api.task("上联冗余失效", "集团总部")
 
 
 # ---------------------------------------------------------------- AC-9
@@ -51,9 +51,9 @@ def test_ac9_out_of_scope_and_unrecognized(api):
     out = check_contract(api, "risk", t.id, "换成 Wi-Fi 6 那个机会")
     assert out["turn"]["kind"] == "out_of_scope" and out["situation"] == before
     out = check_contract(api, "risk", t.id, "今天天气怎么样")
-    assert out["turn"]["kind"] == "unrecognized" and out["situation"] == before
+    assert out["turn"]["kind"] == "clarify" and out["situation"] == before
     for world, sid in (("tenant", api.tenant().id), ("device", api.device("AC-01").id), ("agent", "aico"), ("kanban", None)):
-        assert check_contract(api, world, sid, "今天天气怎么样")["turn"]["kind"] == "unrecognized"
+        assert check_contract(api, world, sid, "今天天气怎么样")["turn"]["kind"] == "clarify"
 
 
 def test_ac9_failover_question_is_impact_not_out_of_scope(api):
@@ -83,14 +83,28 @@ def test_ac9_device_impact(api):
 def test_ac9_agent_found(api):
     sit = check_contract(api, "agent", "inspection", "它发现了什么")["situation"]
     found = labels(sit)
-    assert sorted(found) == ["Wi-Fi 6 改造机会 · 集团总部", "固件低于基线 · BIT公司"]
+    assert sorted(found) == [
+        "Wi-Fi 6 改造机会 · 深圳海岸城店",
+        "Wi-Fi 6 改造机会 · 集团总部",
+        "固件低于基线 · BIT公司",
+        "固件低于基线 · Joy公司",
+    ]
 
 
 def test_ac9_kanban_filter(api):
     out = check_contract(api, "kanban", None, "只看安全风险")
-    ids = {api.task("管理面暴露在公网").id, api.task("使用出厂默认口令", "南京站点").id, api.task("使用出厂默认口令", "广州站点").id}
+    ids = {
+            api.task("管理面暴露在公网", "集团总部").id,
+            api.task("管理面暴露在公网", "深圳海岸城店").id,
+            api.task("使用出厂默认口令", "南京站点").id,
+            api.task("使用出厂默认口令", "广州站点").id,
+            api.task("使用出厂默认口令", "杭州湖滨社区店").id,
+        }
     assert set(out["emphasis"]["item_ids"]) == ids
-    assert "security_risks" in out["emphasis"]["metric_keys"]
+    # 类别不出指标；「高风险」对应风险组的「高」
+    assert out["emphasis"]["metric_keys"] == []
+    api.post("/aico/conversations", {"world": "kanban"})
+    assert api.say("kanban", None, "只看高风险")["emphasis"]["metric_keys"] == ["high_risks"]
 
 
 # ---------------------------------------------------------------- AC-10
@@ -100,7 +114,7 @@ def test_ac10_focus_is_per_subject(api):
     t = uplink_task(api)
     said = api.say("risk", t.id, "看上联")["situation"]
     assert api.situation("risk", t.id) == said
-    assert api.situation("risk", api.task("管理面暴露在公网").id)["focus"] is None
+    assert api.situation("risk", api.task("管理面暴露在公网", "集团总部").id)["focus"] is None
     default = api.situation("risk", t.id, default="true")
     assert default["focus"] is None and default["emphasis"] is None
 
@@ -148,7 +162,7 @@ def test_ac10_rank_is_fixed_at_turn_time(api):
     api.say("tenant", tid, "哪个站点风险最多")
     hq = api.site("集团总部").id
     for title in ("管理面暴露在公网", "上联冗余失效", "固件低于基线"):
-        t = api.task(title)
+        t = api.task(title, "集团总部" if title != "固件低于基线" else "BIT公司")
         api.post(f"/tasks/{t.id}/start")
         # 「固件低于基线」是模式任务，只批准集团总部这一批
         assert api.post(f"/tasks/{t.id}/approve", {"site_ids": [hq]}).status_code == 200
@@ -160,7 +174,7 @@ def test_ac10_rank_is_fixed_at_turn_time(api):
 def test_ac10_kanban_narrows(api):
     api.say("kanban", None, "只看安全风险")
     out = api.say("kanban", None, "集团总部")
-    assert out["emphasis"]["item_ids"] == [api.task("管理面暴露在公网").id]
+    assert out["emphasis"]["item_ids"] == [api.task("管理面暴露在公网", "集团总部").id]
     assert api.get("/kanban").json()["emphasis"] == out["emphasis"]
     # 筛不出结果时保持原来的高亮
     kept = api.say("kanban", None, "上海站点")
@@ -179,7 +193,7 @@ def test_ac10_out_of_scope_keeps_focus_and_reset_clears(api):
     assert r.json()["situation"]["focus"] is None
     assert api.situation("risk", t.id)["focus"] is None
     turns = api.get(f"/aico/conversations/{conv['id']}/turns").json()
-    assert [x["kind"] for x in turns] == ["focus", "out_of_scope", "unrecognized", "reset"]
+    assert [x["kind"] for x in turns] == ["focus", "out_of_scope", "clarify", "reset"]
 
     # 本来没有焦点时再重置：不增加轮，也不新建对话
     api.post("/aico/reset", {"world": "risk", "subject_id": t.id})
@@ -228,6 +242,8 @@ def test_ac11_multiple_conversations(api):
     assert out["conversation"]["id"] == a["id"]
     assert item_ids(out["situation"]) == dev(api, *ACC_01_APS)
     assert len(api.get(f"/aico/conversations/{b['id']}/turns").json()) == 1
+    # 甲刚被追问，对话列表按最后一轮从新到旧，甲在乙前面
+    assert [c["id"] for c in api.get("/aico/conversations", world="risk").json()] == [a["id"], b["id"]]
 
 
 def test_ac11_kanban_and_world_isolation(api):
@@ -280,7 +296,7 @@ def test_ac12_related_groups_and_agents(api):
 
 
 def test_ac12_definition_copy_in_default_situations(api):
-    assert len(api.tasks()) == 6
+    assert len(api.tasks()) == 11
     for t in api.tasks():
         d = definitions.get(t.definition_id)
         sit = api.situation(t.flow, t.id)
@@ -297,9 +313,9 @@ def test_ac12_definition_copy_in_default_situations(api):
 
 
 def test_ac12_task_graph_follows_the_subject(api):
-    point = api.situation("risk", api.task("上联冗余失效").id)["subject"]["graph"]
+    point = api.situation("risk", api.task("上联冗余失效", "集团总部").id)["subject"]["graph"]
     assert len(point["nodes"]) == 12 and [n["label"] for n in point["nodes"] if n["highlight"]] == ["SW-CORE-01"]
-    pattern = api.situation("risk", api.task("固件低于基线").id)["subject"]["graph"]
+    pattern = api.situation("risk", api.task("固件低于基线", "BIT公司").id)["subject"]["graph"]
     assert [n["kind"] for n in pattern["nodes"]] == ["tenant"] + ["site"] * 8
     assert [n["label"] for n in pattern["nodes"] if n["highlight"]] == [
         "集团总部", "南京站点", "上海站点", "广州站点", "杭州站点", "武汉站点",
@@ -310,7 +326,7 @@ def test_ac12_task_graph_follows_the_subject(api):
 
 
 def test_ac9_pattern_task_can_name_a_site(api):
-    t = api.task("固件低于基线")
+    t = api.task("固件低于基线", "BIT公司")
     out = check_contract(api, "risk", t.id, "看南京")
     sit = out["situation"]
     assert sit["focus"]["intent"] == "object"

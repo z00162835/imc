@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import queue
+import threading
 from typing import Any, Iterator
 
 from fastapi import APIRouter, Depends, Header, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -202,6 +206,49 @@ def conversation_turns(conversation_id: int, user: User = Depends(get_user), ses
 @router.post("/aico")
 def aico_say(body: AicoIn, user: User = Depends(get_user), session: Session = Depends(get_session)):
     return aico_dialog.say(session, user, body.world, body.subject_id, body.text, body.turn_id)
+
+
+@router.post("/aico/stream")
+def aico_stream(body: AicoIn, request: Request, user: User = Depends(get_user)):
+    """边做边把步骤推给界面。最后一条是和 POST /aico 相同的结果。"""
+    user_id = user.id
+    sessions = request.app.state.sessions
+
+    def generate():
+        box: queue.Queue = queue.Queue()
+
+        def on_step(item: dict[str, str]) -> None:
+            box.put({"event": "step", "step": item})
+
+        def work() -> None:
+            session = sessions()
+            try:
+                who = session.get(User, user_id)
+                out = aico_dialog.say(session, who, body.world, body.subject_id, body.text, body.turn_id, on_step=on_step)
+                session.commit()
+                box.put({"event": "done", "result": out})
+            except ApiError as exc:
+                session.rollback()
+                box.put({"event": "error", "status": exc.status, "message": exc.detail})
+            except Exception:
+                session.rollback()
+                box.put({"event": "error", "status": 500, "message": "回答失败"})
+            finally:
+                session.close()
+                box.put(None)
+
+        threading.Thread(target=work, daemon=True).start()
+        while True:
+            item = box.get()
+            if item is None:
+                break
+            yield json.dumps(item, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/aico/reset")

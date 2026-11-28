@@ -122,7 +122,10 @@ async function resetDemo() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 16px;
+  height: 52px;
+  padding: 0 20px;
+  background: #fff;
+  border-bottom: 1px solid var(--imc-line);
 }
 
 .title {

@@ -56,7 +56,7 @@ def test_ac26_unrecognized_keeps_the_viewed_turn(api):
     first = api.say("risk", t.id, "为什么是高风险")
     api.say("risk", t.id, "怎么处理")
     viewed = api.situation("risk", t.id, turn_id=first["turn"]["id"])
-    for text, kind in (("今天天气怎么样", "unrecognized"), ("换成 Wi-Fi 6 那个机会", "out_of_scope")):
+    for text, kind in (("今天天气怎么样", "clarify"), ("换成 Wi-Fi 6 那个机会", "out_of_scope")):
         out = api.post("/aico", {"world": "risk", "subject_id": t.id, "text": text, "turn_id": first["turn"]["id"]}).json()
         assert out["turn"]["kind"] == kind and out["situation"] == viewed
 
@@ -64,12 +64,12 @@ def test_ac26_unrecognized_keeps_the_viewed_turn(api):
 def test_ac26_kanban_turn(api):
     first = api.say("kanban", None, "只看安全风险")
     second = api.say("kanban", None, "集团总部")
-    assert len(first["emphasis"]["item_ids"]) == 3
+    assert len(first["emphasis"]["item_ids"]) == 5
 
     old = api.get("/kanban", turn_id=first["turn"]["id"])
     assert old.status_code == 200 and old.json()["emphasis"] == first["emphasis"]
     assert api.get("/kanban").json()["emphasis"] == second["emphasis"]
-    assert second["emphasis"]["item_ids"] == [api.task("管理面暴露在公网").id]
+    assert second["emphasis"]["item_ids"] == [api.task("管理面暴露在公网", "集团总部").id]
 
     # 在第一轮上继续收窄：安全 + 高风险，不带「集团总部」这个条件
     out = api.post("/aico", {"world": "kanban", "text": "南京站点", "turn_id": first["turn"]["id"]}).json()
@@ -88,7 +88,7 @@ def test_ac26_older_turn_is_recomputed_on_current_facts(api):
 
 
 def test_ac26_invalid_turn_is_404_and_writes_nothing(api):
-    t, other = uplink_task(api), api.task("管理面暴露在公网")
+    t, other = uplink_task(api), api.task("管理面暴露在公网", "集团总部")
     focus = api.say("risk", t.id, "看上联")["turn"]["id"]
     unclear = api.say("risk", t.id, "今天天气怎么样")["turn"]["id"]
     theirs = api.say("risk", t.id, "看上联", user=api.li)["turn"]["id"]

@@ -27,10 +27,12 @@ const facts = computed(() =>
 // 说明随问题改写时，可以切回原文
 const rewritten = computed(() => !!props.situation.default && props.situation.default.summary !== props.situation.subject.summary)
 const original = ref(false)
+const summaryOpen = ref(false)
 watch(
   () => [props.situation.subject.id, props.situation.focus?.turn_id],
   () => {
     original.value = false
+    summaryOpen.value = false
   },
 )
 const batches = computed(() => props.situation.task?.batches ?? [])
@@ -47,37 +49,26 @@ const staged = computed(() => new Set(batches.value.map((b) => b.stage)).size > 
         <el-tag type="info" effect="plain">{{ situation.lead.grade }} 级 · {{ situation.lead.score }}</el-tag>
       </div>
       <div v-if="situation.task" class="tags">
-        <el-tag :type="statusTag(situation.task.status)">{{ STATUS_LABEL[situation.task.status] }}</el-tag>
-        <el-tag v-if="situation.task.resolution" type="success" effect="plain">
-          {{ RESOLUTION_LABEL[situation.task.resolution] }}
-        </el-tag>
-        <el-tag v-if="situation.task.status === 'open' && situation.task.reject_count" type="warning">已退回</el-tag>
-        <el-tag v-if="situation.task.category" :type="categoryTag(situation.task.category)" effect="plain">
-          {{ CATEGORY_LABEL[situation.task.category] }}风险
+        <el-tag :type="situation.task.status === 'open' && situation.task.reject_count ? 'warning' : statusTag(situation.task.status)">
+          {{ situation.task.status === 'open' && situation.task.reject_count ? '已退回' : STATUS_LABEL[situation.task.status] }}
         </el-tag>
         <el-tag v-if="situation.task.level" :type="levelTag(situation.task.level)" effect="plain">
           等级{{ LEVEL_LABEL[situation.task.level] }}
         </el-tag>
-        <el-tag v-if="situation.task.flow === 'value'" type="success" effect="plain">
-          价值机会{{ situation.task.grade ? ` · ${situation.task.grade} 级` : '' }}
-        </el-tag>
-        <el-tag effect="plain" :type="situation.task.scope === 'pattern' ? 'primary' : 'info'">
-          {{ SCOPE_LABEL[situation.task.scope] }}任务
+        <el-tag v-else-if="situation.task.grade" type="success" effect="plain">
+          {{ situation.task.grade }} 级{{ situation.task.score != null ? ` · ${situation.task.score}` : '' }}
         </el-tag>
       </div>
     </div>
-    <p class="summary">
+    <p class="summary" :class="{ clamped: !summaryOpen }">
       {{ rewritten && original ? situation.default!.summary : situation.subject.summary }}
+    </p>
+    <p class="summary-tools">
+      <button type="button" class="toggle" @click="summaryOpen = !summaryOpen">{{ summaryOpen ? '收起' : '展开' }}</button>
       <template v-if="rewritten">
         <el-tag size="small" type="primary" effect="plain">{{ original ? '原文' : '按你的问题改写' }}</el-tag>
         <button type="button" class="toggle" @click="original = !original">{{ original ? '看改写后的' : '看原文' }}</button>
       </template>
-    </p>
-    <p v-if="situation.lead" class="muted origin">
-      由 {{ situation.lead.found_by }} 发现，{{ situation.lead.evaluated_by }} 评估；{{ situation.lead.grade }} 级，没有自动推送任务。
-    </p>
-    <p v-if="situation.task" class="muted origin">
-      由 {{ situation.task.found_by }} 发现，{{ situation.task.evaluated_by }} 评估，AICO 推送。
     </p>
 
     <dl class="facts">
@@ -98,16 +89,20 @@ const staged = computed(() => new Set(batches.value.map((b) => b.stage)).size > 
           </el-tag>
           <el-tag v-else-if="b.suggested && batches.length > 1" size="small" type="primary" effect="plain">建议下一批</el-tag>
         </div>
-        <div
+        <details
           v-for="m in b.members"
           :key="m.id"
           class="member"
           :class="{ 'is-emphasis': emphasized(`member:${m.id}`), settled: m.status !== 'active' }"
+          :open="emphasized(`member:${m.id}`)"
         >
-          <button type="button" class="member-name" @click="router.push(linkPath(m.link))">{{ m.name }}</button>
-          <span class="member-summary">{{ m.summary }}</span>
-          <span class="muted member-rating">{{ m.rating }} · {{ m.status_label }}</span>
-        </div>
+          <summary>
+            <button type="button" class="member-name" @click.stop="router.push(linkPath(m.link))">{{ m.name }}</button>
+            <span class="muted member-rating">{{ m.status_label }}</span>
+          </summary>
+          <p class="member-summary">{{ m.summary }}</p>
+          <p class="muted member-rating">{{ m.rating }}</p>
+        </details>
       </div>
     </div>
 
@@ -146,6 +141,21 @@ h1 {
 
 .summary {
   margin: 8px 0 0;
+  color: var(--imc-muted, #5c6570);
+}
+
+.summary.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.summary-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
 }
 
 .toggle {
@@ -175,8 +185,8 @@ h1 {
   justify-content: space-between;
   gap: 12px;
   padding: 5px 10px;
-  border-radius: 6px;
-  background: #f6f8fb;
+  border-radius: var(--imc-radius);
+  background: var(--imc-bg);
 }
 
 .batches {
@@ -190,13 +200,13 @@ h1 {
 
 .batch {
   border: 1px solid var(--imc-line);
-  border-radius: 6px;
+  border-radius: var(--imc-radius);
   padding: 6px 10px;
   margin-bottom: 6px;
 }
 
 .batch.finished {
-  background: #f6f8fb;
+  background: var(--imc-bg);
 }
 
 .batch-head {
@@ -211,7 +221,7 @@ h1 {
   gap: 0 10px;
   padding: 4px 6px;
   margin-top: 4px;
-  border-radius: 4px;
+  border-radius: var(--imc-radius);
 }
 
 .member.settled .member-summary {

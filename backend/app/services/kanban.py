@@ -8,7 +8,10 @@ from ..world.models import Task
 from ..world.query import CATEGORY_ORDER, LEVEL_ORDER, World
 from .access import Scope
 
-METRIC_FOR_FILTER = {"security": "security_risks", "high": "high_risks", "value": "value_ops"}
+# AICO 的筛选对应哪张指标；类别和站点的筛选不高亮指标
+METRIC_FOR_FILTER = {"high": "high_risks", "value": "value_ops"}
+GROUP_LABEL = {"progress": "任务进度", "risk": "风险", "value": "价值", "scope": "在管范围"}
+LEADS_LABEL = "线索（待转化）"
 
 
 def task_sites(world: World, task: Task, active_only: bool = False) -> list[int]:
@@ -33,6 +36,7 @@ def card(world: World, task: Task) -> dict[str, Any]:
         "title": task.title,
         "subject_type": task.subject_type,
         "subject_name": world.subject_name(task.subject_type, task.subject_id),
+        "tenant_name": world.tenant(task.tenant_id).name,
         "site_count": len(sites),
         "member_count": len(members),
         "pending_sites": len(task_sites(world, task, active_only=True)),
@@ -58,27 +62,38 @@ def task_list(scope: Scope, flow: str) -> list[dict[str, Any]]:
 def kanban(scope: Scope) -> dict[str, Any]:
     tasks = scope.tasks()
     unfinished = [t for t in tasks if t.status != "done"]
-    tenants = scope.tenants()
     leads = sorted(scope.leads(), key=lambda f: (-f.score, f.id))
 
-    def counted(key: str, label: str, matched: list[Task]) -> dict[str, Any]:
-        """数任务的指标：点击后就地高亮这些卡片。"""
-        return {"key": key, "label": label, "value": len(matched), "item_ids": [t.id for t in matched], "link": None}
+    def counted(group: str, key: str, label: str, matched: list[Task], parent: str | None = None) -> dict[str, Any]:
+        """数任务的指标：点击后就地高亮这些卡片。`parent` 不为空时是另一张指标的细分。"""
+        return {
+            "key": key, "label": label, "value": len(matched), "group": group, "group_label": GROUP_LABEL[group],
+            "parent": parent, "item_ids": [t.id for t in matched], "link": None,
+        }
 
-    def entry(key: str, label: str, value: int, world: str, sid: int | None = None) -> dict[str, Any]:
+    def entry(group: str, key: str, label: str, value: int, world: str, sid: int | None = None) -> dict[str, Any]:
         """不在看板上的指标：点击后进入一个世界；`sid` 为空是进入该入口的第一项。"""
-        return {"key": key, "label": label, "value": value, "item_ids": None, "link": {"world": world, "id": sid}}
+        return {
+            "key": key, "label": label, "value": value, "group": group, "group_label": GROUP_LABEL[group],
+            "parent": None, "item_ids": None, "link": {"world": world, "id": sid},
+        }
 
+    risks = [t for t in unfinished if t.flow == "risk"]
+    # 四组，每组一种口径（SPEC 第 8.2 节）：任务进度按状态数全部任务；风险只按等级细分，高、中、低互不重叠；
+    # 价值是机会的两个阶段；在管范围数对象。类别和事态数不出指标
     metrics = [
-        counted("open", "待处理", [t for t in tasks if t.status == "open"]),
-        counted("processing", "处理中", [t for t in tasks if t.status == "processing"]),
-        counted("security_risks", "安全风险", [t for t in unfinished if t.category == "security"]),
-        counted("high_risks", "高风险", [t for t in unfinished if t.flow == "risk" and t.level == "high"]),
-        counted("value_ops", "价值机会", [t for t in unfinished if t.flow == "value"]),
-        entry("findings", "事态", len(scope.findings()), "tenant", tenants[0].id if tenants else None),
-        entry("leads", "线索", len(leads), "lead", leads[0].id) if leads else entry("leads", "线索", 0, "value"),
-        entry("sites", "在管站点", len(scope.sites()), "site"),
-        entry("devices", "在管设备", len(scope.devices()), "device"),
+        counted("progress", "open", "待处理", [t for t in tasks if t.status == "open"]),
+        counted("progress", "processing", "处理中", [t for t in tasks if t.status == "processing"]),
+        counted("risk", "risks", "未完成风险", risks),
+        *(
+            counted("risk", f"{level}_risks", label, [t for t in risks if t.level == level], parent="risks")
+            for level, label in (("high", "高"), ("medium", "中"), ("low", "低"))
+        ),
+        counted("value", "value_ops", "价值任务", [t for t in unfinished if t.flow == "value"]),
+        entry("value", "leads", LEADS_LABEL, len(leads), "lead", leads[0].id) if leads else entry("value", "leads", LEADS_LABEL, 0, "value"),
+        entry("scope", "tenants", "租户", len(scope.tenants()), "tenant"),
+        entry("scope", "sites", "站点", len(scope.sites()), "site"),
+        entry("scope", "devices", "设备", len(scope.devices()), "device"),
     ]
     columns = {
         status: [card(scope.world, t) for t in sort_tasks(tasks) if t.status == status]
@@ -104,7 +119,7 @@ def filter_emphasis(scope: Scope, filters: list[dict[str, Any]]) -> dict[str, An
     tasks = [t for t in scope.tasks() if all(_matches(scope.world, t, f) for f in filters)]
     metric_keys: list[str] = []
     for f in filters:
-        key = METRIC_FOR_FILTER.get(f["value"] if f["type"] == "category" else f["type"])
+        key = METRIC_FOR_FILTER.get(f["type"])
         if key and key not in metric_keys:
             metric_keys.append(key)
     return {"item_ids": [t.id for t in sort_tasks(tasks)], "metric_keys": metric_keys}

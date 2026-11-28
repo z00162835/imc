@@ -1,0 +1,4 @@
+id: model
+description: 用户在问评估模型、算式或模型综述，例如「价值分析模型的综述」「怎么算」「模型描述」。
+tools: [glossary, definition, formula, web]
+concept: true

@@ -37,19 +37,21 @@ const entries: { world: AnyWorld; icon: Component }[] = [
 <style scoped>
 .rail {
   background: var(--imc-rail);
+  border-right: 1px solid var(--imc-line);
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 2px;
-  padding: 10px 6px;
+  padding: 8px 6px;
 }
 
 .brand {
-  color: #fff;
+  color: var(--imc-accent);
   font-weight: 700;
-  letter-spacing: 0.08em;
   text-align: center;
-  padding: 8px 0 14px;
+  padding: 10px 0 14px;
+  margin: 0 4px 6px;
+  font-size: 15px;
 }
 
 .entry {
@@ -58,19 +60,20 @@ const entries: { world: AnyWorld; icon: Component }[] = [
   align-items: center;
   gap: 4px;
   padding: 9px 0;
-  border-radius: 8px;
-  color: #9aa6b8;
+  border-radius: var(--imc-radius);
+  color: var(--imc-muted);
   font-size: 12px;
   text-decoration: none;
 }
 
 .entry:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--imc-accent);
+  background: var(--imc-accent-soft);
 }
 
 .entry.active {
-  color: #fff;
-  background: var(--imc-accent);
+  color: var(--imc-accent);
+  background: var(--imc-accent-soft);
+  font-weight: 600;
 }
 </style>

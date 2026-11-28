@@ -1,0 +1,4 @@
+id: lookup
+description: 用户在找一台设备、一个租户或一类设备，当前世界的问题类型对不上。
+tools: [find, describe, web]
+concept: true

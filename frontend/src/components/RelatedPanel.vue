@@ -72,7 +72,7 @@ h3 {
   color: inherit;
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--imc-radius);
   padding: 5px 8px;
 }
 
@@ -81,7 +81,7 @@ h3 {
 }
 
 .item.link:hover {
-  background: #f2f5fa;
+  background: var(--imc-accent-soft);
 }
 
 .item.link .label {

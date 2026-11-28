@@ -3,7 +3,17 @@ import { Aim } from '@element-plus/icons-vue'
 
 // answer 是按当前事实的回答；这一轮之后事实变了，它是重算出来的，并标出「事实已变化」。
 // latest 为假：正在按轮查看对话里较早的一轮，不是主体的当前焦点（SPEC 第 9.4 节）
-defineProps<{ focus: { text: string; answer: string; changed: boolean; latest: boolean } }>()
+defineProps<{
+  focus: {
+    text: string
+    answer: string
+    changed: boolean
+    latest: boolean
+    principle?: string
+    concept?: string
+    sources?: { title: string; url: string }[]
+  }
+}>()
 defineEmits<{ reset: []; latest: [] }>()
 </script>
 
@@ -21,6 +31,15 @@ defineEmits<{ reset: []; latest: [] }>()
         </el-tag>
       </div>
       <div>{{ focus.answer }}</div>
+      <div v-if="focus.principle" class="concept">
+        {{ focus.principle }}
+        <el-tag size="small" type="info" effect="plain" disable-transitions>一般原理</el-tag>
+      </div>
+      <div v-if="focus.concept" class="concept">
+        {{ focus.concept }}
+        <el-tag size="small" type="info" effect="plain" disable-transitions>含外部解释</el-tag>
+        <a v-for="source in focus.sources || []" :key="source.url" :href="source.url" target="_blank" rel="noreferrer">{{ source.title }}</a>
+      </div>
     </div>
     <el-button v-if="!focus.latest" size="small" type="primary" plain @click="$emit('latest')">回到最新</el-button>
     <el-button size="small" @click="$emit('reset')">恢复默认</el-button>
@@ -34,9 +53,9 @@ defineEmits<{ reset: []; latest: [] }>()
   gap: 12px;
   padding: 10px 14px;
   background: var(--imc-accent-soft);
-  border: 1px solid #c6d8fb;
-  border-radius: 8px;
-  color: #1d3f8f;
+  border: 1px solid var(--imc-accent-line);
+  border-radius: var(--imc-radius);
+  color: var(--imc-accent);
   flex-shrink: 0;
 }
 

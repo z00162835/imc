@@ -27,11 +27,11 @@ npm run build    # vue-tsc 类型检查 + 打包
 ```
 backend/app/world/        语义世界：表、种子、只读视图（query）、工具网关（tools）
 backend/app/definitions/  风险和价值的预制定义、讲解内容、严重度和评分；术语表
-backend/app/agents/       七个成员：registry 登记，aico 调度，aico_dialog 管对话和焦点，aico_llm 接模型
+backend/app/agents/       七个成员：registry 登记，aico 调度，aico_dialog 管对话和焦点，aico.yaml 是对话循环、提示词和工具配置，aico_llm 按配置接模型
 backend/app/services/     权限、任务流转、Kanban、事态拼装
 backend/app/demo/         模拟事件
 backend/app/api/routes.py SPEC 第 11 节的全部接口
-backend/tests/            按 SPEC 第 13 节的验收项（AC-1…AC-14、AC-17…AC-26）写的测试
+backend/tests/            按 SPEC 第 13 节的验收项（AC-1…AC-14、AC-17…AC-26、AC-28）写的测试
 frontend/src/views/       四种界面：Kanban、任务流、维度世界、Agent 世界
 frontend/src/components/  左栏、顶栏、AICO 对话条、三块内容、图
 frontend/src/stores/      workbench（身份、当前世界和主体）、aico（对话）
@@ -41,12 +41,12 @@ frontend/src/stores/      workbench（身份、当前世界和主体）、aico�
 
 1. **语义世界先于功能。** 界面和 Agent 只读写同一个语义世界。界面不保存业务数据，事态每次都由后端按当前事实拼出来。
 2. **改变事实只有一个入口。** `Gateway.apply_action` 是唯一的业务写入口，只在任务处于处理中、已有人审核通过、调用者就是发现者时放行，并且只对批准的站点批次执行。不要绕过网关直接改表；新成员、新工具都要在 `agents/registry.py` 登记。
-3. **AICO 只回答问题、调整关注点。** 对话不更换主体，不改任务（标题、目标、成员、状态），不改世界事实，只写对话轮。说明、焦点、相关信息和建议可以随问题改写。焦点只存问题类型、参数和范围，读取时按当前事实重算，读取时不调用模型。
+3. **AICO 只回答问题、调整关注点。** 对话不改任务（标题、目标、成员、状态），不改世界事实，只写对话轮。顺着问题可以打开已经存在的设备或租户。说明、焦点、相关信息和建议可以随问题改写。焦点只存问题类型、参数和范围，读取时按当前事实重算世界句，已存的概念句留下，读取时不调用模型。
 
 ## 约定
 
-- 发现、评估、归并、执行、复评是确定性的，不调用 LLM。只有 AICO 的对话用模型理解问法和措辞（`agents/aico_llm.py`，SPEC 第 9.6 节）：
-  - 模型没有工具，只看后端给的材料；回答里的事实和数字由 `services/situation.py` 按问题类型拼出，模型的文字要通过 `aico_dialog.grounded` 的检查。
+- 发现、评估、归并、执行、复评是确定性的，不调用 LLM。只有 AICO 的对话用模型理解问法和措辞（循环、提示词和工具在 `agents/aico.yaml`，调用在 `agents/aico_llm.py`，SPEC 第 9.6 节）：
+  - 配置了模型时，先让模型选择走规则还是走模型循环。选模型循环时先用规则；规则已经给出类型时，循环只补充观察，不能改类型。默认技能 `task` 在规则已经锁定时不再调用 `look`，世界句写好后可以再写一段一般原理；检查不过只丢掉原理段。选技能的请求不带工具；循环里只有该技能的只读工具（`look`、`glossary`、`definition`、`formula`、`find`、`describe`）。评估模型不进分类循环，概念句最多 1 次 `web`，且只在路由选了模型循环时写；其余技能的 `web` 最多 8 次。整轮工具不超过 12 次、墙钟不超过 45 秒。模型不能写世界。回答里的数字和对象名由 `services/situation.py` 或世界检索拼出，模型的文字要通过 `aico_dialog.grounded` 的检查。概念句另写，检查不过只丢掉概念句。等待时 `POST /api/aico/stream` 把固定说法的步骤推到界面上，回答正文仍一次返回。
   - 没有配置模型、调用出错或检查不过时，退到规则匹配（`aico_dialog._match`）和模板文字。新增问题类型必须先有这条确定性路径和测试。
   - 模型由环境变量 `IMC_LLM_BASE_URL`、`IMC_LLM_API_KEY`、`IMC_LLM_MODEL` 配置。密钥只从环境变量读，不写进代码、数据库、日志和接口响应，不进版本库。
   - 测试不联网：`conftest.py` 默认 `aico_llm.use(None)`，测模型路径时换成假的模型。

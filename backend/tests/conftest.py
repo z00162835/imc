@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.agents import aico, aico_llm
+from app.agents import aico, aico_llm, aico_search
 from app.main import create_app
 from app.world.models import Device, Finding, Link, Site, Task, Tenant, User
 from app.world.tools import Gateway
@@ -69,9 +69,9 @@ class Api:
         with self.session() as s:
             return s.scalars(select(Site).where(Site.name == name)).one()
 
-    def tenant(self):
+    def tenant(self, name="BIT公司"):
         with self.session() as s:
-            return s.scalars(select(Tenant)).one()
+            return s.scalars(select(Tenant).where(Tenant.name == name)).one()
 
     def uplinks(self, device_name):
         d = self.device(device_name)
@@ -113,8 +113,10 @@ class Api:
 def no_model():
     """测试默认不接模型，走确定性路径；要测模型路径的用例自己 `aico_llm.use(假模型)`。"""
     aico_llm.use(None)
+    aico_search.use(None)
     yield
     aico_llm.reset()
+    aico_search.reset()
 
 
 @pytest.fixture

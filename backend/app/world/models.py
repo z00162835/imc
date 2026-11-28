@@ -57,7 +57,7 @@ class Site(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenant.id"))
-    template: Mapped[str] = mapped_column(String)  # hq | regional | branch
+    template: Mapped[str] = mapped_column(String)  # hq | regional | branch | dc | rdc | flagship | store | community
     # 站点业务画像的四个 BIA 因子，各取 100 / 70 / 40 / 0
     biz_level: Mapped[int] = mapped_column(Integer)  # 业务承载等级
     outage_radius: Mapped[int] = mapped_column(Integer)  # 故障影响半径
@@ -182,7 +182,7 @@ class Turn(Base):
     subject_id: Mapped[str | None] = mapped_column(String, nullable=True)  # Kanban 为空
     text: Mapped[str] = mapped_column(Text)
     reply: Mapped[str] = mapped_column(Text)
-    kind: Mapped[str] = mapped_column(String)  # focus | answer | out_of_scope | unrecognized | reset
+    kind: Mapped[str] = mapped_column(String)  # focus | answer | out_of_scope | clarify | unrecognized | reset
     focus: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     # 这一轮是怎么得出的：理解和措辞各走的哪条路径、材料的指纹、模型写的文字（SPEC 第 9.6 节）
     composed: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

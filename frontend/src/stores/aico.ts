@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, type AnyWorld, type Conversation, type SayResult, type Turn } from '../api'
-import { leaveTurn, viewedTurn } from '../router'
+import { linkPath } from '../labels'
+import { leaveTurn, router, viewedTurn } from '../router'
 import { useWorkbench } from './workbench'
 
 /** AICO 的对话：每个世界有多条对话，其中一条是当前对话（SPEC 第 9.2、9.4 节）。 */
@@ -12,6 +13,7 @@ export const useAico = defineStore('aico', () => {
   const conversations = ref<Conversation[]>([])
   const turns = ref<Turn[]>([])
   const busy = ref(false)
+  const steps = ref<{ id: string; label: string }[]>([])
 
   const current = computed(() => conversations.value.find((c) => c.is_current) ?? null)
 
@@ -26,13 +28,26 @@ export const useAico = defineStore('aico', () => {
   async function say(text: string): Promise<SayResult | null> {
     const { world: w, subjectId } = wb.context
     busy.value = true
+    steps.value = []
     try {
       // 正在按轮查看时，这一句承接的是正在看的那一轮
-      const res = await api.say(w, subjectId, text, viewedTurn())
+      const res = await api.sayStream(w, subjectId, text, viewedTurn(), (step) => {
+        steps.value = [...steps.value, step]
+      })
+      if (res.navigate) {
+        open.value = false
+        await router.push(linkPath({ world: res.navigate.world, id: res.navigate.id }))
+        await load(res.navigate.world)
+        await leaveTurn()
+        wb.bump()
+        return res
+      }
       await load(w)
       // 焦点变了：回到主体的当前焦点，让当前界面按新焦点重绘（Kanban 会清掉本地指标高亮，避免盖住 AICO 筛选）
       if (res.turn.kind === 'focus' || res.turn.kind === 'reset') {
         await leaveTurn()
+        wb.bump()
+      } else if (res.turn.kind === 'clarify') {
         wb.bump()
       }
       return res
@@ -63,5 +78,5 @@ export const useAico = defineStore('aico', () => {
     wb.bump()
   }
 
-  return { open, world, conversations, turns, current, busy, load, say, newConversation, select, resetFocus }
+  return { open, world, conversations, turns, current, busy, steps, load, say, newConversation, select, resetFocus }
 })

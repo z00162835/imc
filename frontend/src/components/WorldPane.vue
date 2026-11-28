@@ -30,44 +30,58 @@ const routeId = () => {
   return typeof raw === 'string' && raw ? raw : null
 }
 
+function sameSubject(id: string | null, sit: Situation | null) {
+  if (!id || !sit) return false
+  const lead = /^lead-(\d+)$/.exec(id)
+  if (lead) return sit.subject.type === 'lead' && String(sit.subject.id) === lead[1]
+  return sit.world === props.world && String(sit.subject.id) === id
+}
+
 async function load() {
   const mine = ++seq
+  const id = routeId()
+  // 换了主体就先拿掉上一份事态，避免点历史条目时右边还停在原来的任务上
+  if (!sameSubject(id, situation.value)) {
+    situation.value = null
+    message.value = ''
+  }
+  const lead = id ? /^lead-(\d+)$/.exec(id) : null
+  const world: World = lead ? 'lead' : props.world
+  const turn = viewedTurn()
+  const pending = id
+    ? api.situation(world, lead ? lead[1] : id, turn).then(
+        (sit) => ({ ok: true as const, sit }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    : null
   try {
     const list = await props.loadRows()
     if (mine !== seq) return
     rows.value = list
-    const id = routeId()
     if (!list.length) {
       situation.value = null
       message.value = '这个世界里现在没有条目。'
       wb.setContext(props.world, null, '（无）')
       return
     }
-    // 没有指定主体，或指定的主体不在列表里：选中第一项
+    // 没有指定主体，或指定的主体不在列表里：选中第一项。保留搜索和历史的地址参数
     if (!id || !list.some((r) => String(r.id) === id)) {
-      router.replace(`${WORLD_PATH[props.world]}/${list[0].id}`)
+      router.replace({ path: `${WORLD_PATH[props.world]}/${list[0].id}`, query: { ...route.query } })
       return
     }
-    // 「价值」入口里的线索：主体是线索，不是任务
-    const lead = /^lead-(\d+)$/.exec(id)
-    const world: World = lead ? 'lead' : props.world
-    // 地址带轮号时是按轮查看：那一轮回答下的事态（SPEC 第 9.4 节）
-    const turn = viewedTurn()
-    let sit: Situation
-    try {
-      sit = await api.situation(world, lead ? lead[1] : id, turn)
-    } catch (e) {
+    const result = await pending
+    if (mine !== seq || !result) return
+    if (!result.ok) {
       // 轮号无效（换了对话、演示重置、不是这个主体的轮）：去掉轮号，回到当前焦点
-      if (turn !== null && e instanceof ApiError && e.status === 404) {
-        if (mine === seq) await leaveTurn()
+      if (turn !== null && result.error instanceof ApiError && result.error.status === 404) {
+        await leaveTurn()
         return
       }
-      throw e
+      throw result.error
     }
-    if (mine !== seq) return
-    situation.value = sit
+    situation.value = result.sit
     message.value = ''
-    wb.setContext(world, sit.subject.id, sit.subject.title, sit.suggestions)
+    wb.setContext(world, result.sit.subject.id, result.sit.subject.title, result.sit.suggestions)
   } catch (e) {
     if (mine !== seq) return
     situation.value = null
@@ -80,7 +94,7 @@ watch(() => [props.world, route.params.taskId, route.params.id, route.query.turn
 })
 
 function select(id: number | string) {
-  router.push(`${WORLD_PATH[props.world]}/${id}`)
+  router.push({ path: `${WORLD_PATH[props.world]}/${id}`, query: route.query })
 }
 
 /** 操作之后：刷新；操作产生了新的主体（线索转化成任务）时跳过去 */

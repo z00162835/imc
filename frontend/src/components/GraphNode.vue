@@ -26,8 +26,8 @@ const handles = [
   padding: 7px 8px;
   text-align: center;
   background: #fff;
-  border: 1px solid #c9d1dd;
-  border-radius: 8px;
+  border: 1px solid var(--imc-line);
+  border-radius: var(--imc-radius);
   transition: opacity 0.15s;
 }
 
@@ -49,18 +49,18 @@ const handles = [
 .kind-world,
 .kind-user,
 .kind-tenant {
-  background: #f2f4f8;
+  background: var(--imc-bg);
   border-style: dashed;
 }
 
 .kind-master {
-  background: #18212f;
-  border-color: #18212f;
+  background: #1c2434;
+  border-color: #1c2434;
   color: #fff;
 }
 
 .kind-master .note {
-  color: #b8c2d1;
+  color: #c4c7cc;
 }
 
 .highlight {

@@ -1,0 +1,4 @@
+id: term
+description: 用户在问术语表里的一个词是什么意思，例如「什么是上联冗余」。
+tools: [glossary]
+concept: false

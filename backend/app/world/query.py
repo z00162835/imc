@@ -15,7 +15,16 @@ CATEGORY_ORDER = {"security": 0, "availability": 1, "version": 2, None: 3}
 LEVEL_LABEL = {"high": "高", "medium": "中", "low": "低"}
 LEVEL_ORDER = {"high": 0, "medium": 1, "low": 2, None: 3}
 SCOPE_LABEL = {"point": "点状", "pattern": "模式"}
-TEMPLATE_LABEL = {"hq": "总部型", "regional": "区域型", "branch": "分支型"}
+TEMPLATE_LABEL = {
+    "hq": "总部型",
+    "regional": "区域型",
+    "branch": "分支型",
+    "dc": "总部数据中心",
+    "rdc": "区域配送中心",
+    "flagship": "旗舰店",
+    "store": "标准门店",
+    "community": "社区店",
+}
 CRITICALITY_LABEL = {"core": "核心", "important": "重要", "general": "一般"}
 CRITICALITY_ORDER = {"general": 0, "important": 1, "core": 2}
 BAND_LABEL = {"large": "大", "medium": "中", "small": "小"}
