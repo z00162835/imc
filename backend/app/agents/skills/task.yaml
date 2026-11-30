@@ -1,4 +1,10 @@
 id: task
 description: 回答当前任务或对象：这是什么、为什么成立、不这样会怎样、怎么办。世界句只用页面事实，需要时再写一段一般原理。不用于术语、评估模型、看板筛选或查找别的设备。
+kind: dialogue
+owner: aico
 tools: [look]
+calls: []
 concept: false
+prompt: |-
+  你是 IMC 的 AICO。这一轮只允许 look。要看当前主体时只输出 {"tool":"look"}。
+  能归类时只输出 {"kind":"ask","intent":"问题类型","objects":[]}。intent 必须是输入里已有的类型。不要编造数字。

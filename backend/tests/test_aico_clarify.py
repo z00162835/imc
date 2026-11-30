@@ -56,15 +56,63 @@ def test_ac32_risk_model_offers_the_scoring_questions(api):
     assert "风险分" in follow["turn"]["reply"] and "严重度" in follow["turn"]["reply"]
 
 
-def test_ac32_weather_uses_the_same_prompt_and_state_questions(api):
-    task = api.task("固件低于基线", "BIT公司")
-    out = api.say("risk", task.id, "今天天气怎么样")
-    assert out["turn"]["reply"].startswith(CLARIFY_PROMPT)
-    suggestions = out["situation"]["suggestions"]
-    for text in ("这是什么问题", "怎么处理", "审核通过后会发生什么"):
-        assert text in suggestions
-    assert "风险分怎么算" not in suggestions
-    assert "其他" not in suggestions
+DECLINE_HEAD = "这个问题不在我的业务领域里。我只回答当前网络中的租户、站点、设备，以及已经成立的风险和价值。"
+
+
+def test_ac37_outside_the_business_declines(api):
+    device = api.device("SW-CORE-21")
+    before = api.situation("device", device.id)
+    out = api.say("device", device.id, "给出华为公司的分析")
+    assert out["turn"]["kind"] == "decline"
+    assert out["turn"]["reply"] == f"{DECLINE_HEAD}\n当前页面是设备「SW-CORE-21」。可以改问："
+    assert out["situation"] == before
+    texts = [c["text"] for c in out["turn"]["candidates"]]
+    assert texts and "其他" not in texts
+    labels = [step["label"] for step in out["turn"]["steps"]]
+    assert labels[-1] == "不在回答范围内"
+    assert "排列候选问题" not in labels and "根据当前事实写回答" not in labels
+    again = api.say("device", device.id, "给出华为公司的分析")
+    assert again["turn"]["reply"] == out["turn"]["reply"]
+
+    board = api.get("/kanban").json()
+    missed = api.say("kanban", None, "只看华为")
+    assert missed["turn"]["kind"] == "decline"
+    assert missed["turn"]["reply"].endswith("当前页面是工作台。可以改问：")
+    assert missed["emphasis"] == board["emphasis"]
+    assert api.get("/kanban").json()["emphasis"] == board["emphasis"]
+
+    task = api.task("上联冗余失效", "集团总部")
+    glance = api.say("risk", task.id, "看一下")
+    assert glance["turn"]["kind"] == "clarify"
+    assert glance["turn"]["reply"].startswith(CLARIFY_PROMPT)
+
+
+def test_ac37_lookup_skill_does_not_search_outside_the_business(api):
+    model = ScriptModel([
+        {"route": "loop"},
+        {"skill": "lookup"},
+        {"tool": "find", "name": "华为公司"},
+    ])
+    aico_llm.use(model)
+    out = api.say("kanban", None, "给出华为公司的分析")
+    assert out["turn"]["kind"] == "decline"
+    assert out["turn"]["reply"].endswith("当前页面是工作台。可以改问：")
+    labels = [step["label"] for step in out["turn"]["steps"]]
+    assert labels[-1] == "不在回答范围内"
+    assert "查找对象" not in labels
+    assert model.steps == [{"tool": "find", "name": "华为公司"}]
+
+    joy = api.tenant("Joy公司")
+    model = ScriptModel([
+        {"route": "loop"},
+        {"skill": "lookup"},
+        {"tool": "find", "name": "Joy公司"},
+    ])
+    aico_llm.use(model)
+    opened = api.say("kanban", None, "分析一下 Joy公司")
+    assert opened["navigate"]["world"] == "tenant"
+    assert opened["navigate"]["id"] == joy.id
+    assert model.steps == [{"tool": "find", "name": "Joy公司"}]
 
 
 def test_ac32_value_task_does_not_offer_the_risk_formula(api):

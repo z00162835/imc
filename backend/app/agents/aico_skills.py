@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,8 +40,27 @@ MODEL_PHRASES = (
 class Skill:
     id: str
     description: str
+    kind: str
+    owner: str
     tools: tuple[str, ...]
+    calls: tuple[dict[str, str], ...]
     concept: bool
+    prompt: str
+
+
+_FORBIDDEN = frozenset(
+    {
+        "world.apply_action",
+        "world.build",
+        "world.sync",
+        "world.update_fact",
+        "findings.open",
+        "findings.resolve",
+        "tasks.push",
+        "tasks.close",
+        "cluster.dispatch",
+    }
+)
 
 
 def _load(path: Path) -> Skill:
@@ -48,17 +68,106 @@ def _load(path: Path) -> Skill:
     if not isinstance(raw, dict) or not raw.get("id") or not raw.get("description"):
         raise ValueError(f"{path.name} 需要 id 和 description")
     tools = raw.get("tools") or []
-    if not isinstance(tools, list):
-        raise ValueError(f"{path.name} 的 tools 必须是列表")
-    return Skill(id=str(raw["id"]), description=str(raw["description"]).strip(), tools=tuple(str(t) for t in tools), concept=bool(raw.get("concept")))
+    calls = raw.get("calls") or []
+    if not isinstance(tools, list) or not isinstance(calls, list):
+        raise ValueError(f"{path.name} 的 tools 和 calls 必须是列表")
+    description = str(raw["description"]).strip()
+    if len(description) > 200:
+        raise ValueError(f"{path.name} 的 description 超过 200 字")
+    prompt = raw.get("prompt") or ""
+    if not isinstance(prompt, str):
+        raise ValueError(f"{path.name} 的 prompt 必须是文字")
+    return Skill(
+        id=str(raw["id"]),
+        description=description,
+        kind=str(raw.get("kind") or "dialogue"),
+        owner=str(raw.get("owner") or "aico"),
+        tools=tuple(str(t) for t in tools),
+        calls=tuple({"agent": str(item["agent"]), "capability": str(item["capability"])} for item in calls),
+        concept=bool(raw.get("concept")),
+        prompt=prompt.strip("\n"),
+    )
 
 
-SKILLS: dict[str, Skill] = {s.id: s for s in (_load(p) for p in sorted(_DIR.glob("*.yaml")))}
+SKILLS: dict[str, Skill] = {}
+
+
+def _read() -> dict[str, Skill]:
+    loaded = [_load(p) for p in sorted(_DIR.glob("*.yaml"))]
+    if len({s.id for s in loaded}) != len(loaded):
+        raise ValueError("技能 id 不能重复")
+    return {s.id: s for s in loaded}
+
+
+def install() -> None:
+    """启动时检查技能声明，并把对话技能的提示词接到循环上。"""
+    from . import analysis  # noqa: F401  登记分析 Agent 及其能力
+    from .aico_agent import AICO, Step
+    from .aico_tools import TOOLS
+    from .registry import has_tool
+
+    global SKILLS
+    SKILLS = _read()
+    for skill in SKILLS.values():
+        for tool in skill.tools:
+            if tool not in TOOLS:
+                raise ValueError(f"技能 {skill.id} 使用了对话里没有的工具 {tool}")
+        if skill.kind == "dialogue" and skill.calls:
+            raise ValueError(f"对话技能 {skill.id} 不能调用成员能力")
+        if skill.kind == "builtin" and not skill.calls:
+            raise ValueError(f"内置技能 {skill.id} 要写明调用哪个成员的哪项能力")
+        for call in skill.calls:
+            if call["capability"] in _FORBIDDEN:
+                raise ValueError(f"技能 {skill.id} 不能调用 {call['capability']}")
+            if not has_tool(call["agent"], call["capability"]):
+                raise ValueError(f"技能 {skill.id} 调用的 {call['agent']}.{call['capability']} 没有登记")
+            if call["capability"] not in analysis.CAPABILITIES:
+                raise ValueError(f"技能 {skill.id} 的 {call['capability']} 没有处理函数")
+    extra = []
+    have = {step.id for step in AICO.steps}
+    for skill in SKILLS.values():
+        if skill.kind != "dialogue" or not skill.prompt or skill.id in have:
+            continue
+        extra.append(Step(skill.id, skill.prompt, tuple(TOOLS[name] for name in skill.tools)))
+    if extra:
+        object.__setattr__(AICO, "steps", AICO.steps + tuple(extra))
+
+
+def step(skill_id: str):
+    """选中之后才取出的提示词和工具。"""
+    from .aico_agent import Step
+
+    from .aico_tools import TOOLS
+
+    skill = SKILLS[skill_id]
+    if not skill.prompt:
+        raise KeyError(skill_id)
+    return Step(skill.id, skill.prompt, tuple(TOOLS[name] for name in skill.tools))
 
 
 def catalog() -> list[dict[str, str]]:
-    """选技能时交给模型的清单：只有 id 和一句话。"""
-    return [{"id": s.id, "description": s.description} for s in SKILLS.values()]
+    """选技能时交给模型的清单：只有对话技能的 id 和一句话。"""
+    return [{"id": s.id, "description": s.description} for s in SKILLS.values() if s.kind == "dialogue"]
+
+
+def slash_catalog() -> list[dict[str, str]]:
+    """输入框里用 / 选择的内置技能。按 id 排序。"""
+    rows = [{"id": s.id, "description": s.description} for s in SKILLS.values() if s.kind == "builtin"]
+    return sorted(rows, key=lambda row: row["id"])
+
+
+def builtin_invocation(text: str) -> str | None:
+    """句首 `技能id` 或 `/技能id` 调用已登记的内置技能。大小写不限。对话技能不走这里。"""
+    matched = re.match(r"^(?:/)?([A-Za-z][A-Za-z0-9_-]*)\b", text.strip())
+    if matched is None:
+        return None
+    skill = SKILLS.get(matched.group(1).lower())
+    if skill is None or skill.kind != "builtin":
+        return None
+    return skill.id
+
+
+install()
 
 
 def model_phrase(text: str) -> bool:

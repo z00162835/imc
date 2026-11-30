@@ -290,7 +290,7 @@ def test_ac21_lead_pool(api):
     out = api.say("lead", lead.id, "为什么")
     assert out["turn"]["kind"] == "focus" and "2.8" in out["turn"]["reply"]
     assert out["situation"]["emphasis"]["node_ids"] == [f"device:{api.device('AP-41-01').id}"]
-    assert api.say("lead", lead.id, "今天天气怎么样")["turn"]["kind"] == "clarify"
+    assert api.say("lead", lead.id, "今天天气怎么样")["turn"]["kind"] == "decline"
     assert (api.task_state(), api.facts()) == (tasks, facts) and len(pool(api)) == 2
 
 

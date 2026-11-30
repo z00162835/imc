@@ -35,8 +35,12 @@ export const useAico = defineStore('aico', () => {
         steps.value = [...steps.value, step]
       })
       if (res.navigate) {
-        open.value = false
-        await router.push(linkPath({ world: res.navigate.world, id: res.navigate.id }))
+        // 刚生成的报告要把「查看报告」留在回答下面，先不收起浮层
+        if (!res.turn.report_id) open.value = false
+        await router.push({
+          path: linkPath({ world: res.navigate.world, id: res.navigate.id }),
+          query: res.navigate.query,
+        })
         await load(res.navigate.world)
         await leaveTurn()
         wb.bump()

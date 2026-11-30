@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Situation } from '../api'
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   CATEGORY_LABEL,
   categoryTag,
@@ -17,7 +17,12 @@ import GraphView from './GraphView.vue'
 
 const props = defineProps<{ situation: Situation }>()
 
+const route = useRoute()
 const router = useRouter()
+
+function openLog() {
+  router.push({ query: { ...route.query, log: '1' } })
+}
 const emphasized = (key: string) => props.situation.emphasis?.fact_keys.includes(key) ?? false
 
 // 任务的成员在下面按批次列出，这里的事实表里不再重复
@@ -44,6 +49,14 @@ const staged = computed(() => new Set(batches.value.map((b) => b.stage)).size > 
     <h2 class="panel-title">主体信息</h2>
     <div class="head">
       <h1>{{ situation.subject.title }}</h1>
+      <button
+        v-if="situation.world === 'agent' && situation.subject.id === 'aico'"
+        type="button"
+        class="log-entry"
+        @click="openLog"
+      >
+        对话记录
+      </button>
       <div v-if="situation.lead" class="tags">
         <el-tag type="warning">线索</el-tag>
         <el-tag type="info" effect="plain">{{ situation.lead.grade }} 级 · {{ situation.lead.score }}</el-tag>
@@ -131,6 +144,18 @@ const staged = computed(() => new Set(batches.value.map((b) => b.stage)).size > 
 h1 {
   font-size: 20px;
   margin: 0;
+}
+
+.log-entry {
+  margin-left: auto;
+  font: inherit;
+  font-size: 13px;
+  color: var(--imc-accent);
+  background: var(--imc-accent-soft);
+  border: 1px solid var(--imc-accent-line);
+  border-radius: var(--imc-radius);
+  padding: 4px 10px;
+  cursor: pointer;
 }
 
 .tags {

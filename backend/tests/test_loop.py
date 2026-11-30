@@ -434,3 +434,18 @@ def test_ac14_demo_reset(api):
         assert list(s.scalars(select(Conversation))) == []
     for world in ("kanban", "risk"):
         assert api.get("/aico/conversations", world=world).json() == []
+
+
+def test_device_list_groups_tenant_and_site(api):
+    rows = api.get("/objects", type="device").json()
+    core = next(row for row in rows if row["name"] == "SW-CORE-01")
+    joy = next(row for row in rows if row["name"] == "JOY-SZ-CORE")
+    assert (core["tenant_name"], core["parent_name"]) == ("BIT公司", "集团总部")
+    assert (joy["tenant_name"], joy["parent_name"]) == ("Joy公司", "深圳海岸城店")
+    places = [(row["tenant_name"], row["parent_name"]) for row in rows]
+    # 同一站点的设备相邻，BIT公司 排在 Joy公司 前面
+    assert len(places) == len(rows) == 111
+    assert places == sorted(places, key=lambda place: (place[0], places.index(place)))
+    assert places[0] == ("BIT公司", "集团总部")
+    assert "Joy公司" in {tenant for tenant, _site in places}
+    assert all(tenant for tenant, _site in places)

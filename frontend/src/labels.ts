@@ -66,6 +66,12 @@ export const leadKey = (id: number | string) => `lead-${id}`
 export const linkPath = (link: Link) =>
   `${WORLD_PATH[link.world]}/${link.world === 'lead' ? leadKey(link.id) : link.id}`
 
+/** 一份已生成的报告：分析 Agent 页面，地址带报告 id（SPEC 第 9.11 节） */
+export const reportLocation = (id: number) => ({
+  path: `${WORLD_PATH.agent}/analysis`,
+  query: { report: String(id) },
+})
+
 /** 一轮回答对应的事态页：那一轮的主体所在的页面，地址带轮号（SPEC 第 9.4 节） */
 export const turnLocation = (t: { id: number; world: AnyWorld; subject_id: string | null }) => ({
   path:

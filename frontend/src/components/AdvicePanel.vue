@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, ApiError, type Link, type Situation } from '../api'
-import { linkPath, shortTime, STEP_LABEL } from '../labels'
+import { linkPath, shortTime, STEP_LABEL, WORLD_LABEL } from '../labels'
 import { useWorkbench } from '../stores/workbench'
 
 const props = defineProps<{ situation: Situation }>()
@@ -99,8 +99,14 @@ function reject() {
     <p class="explanation">{{ situation.advice.explanation }}</p>
     <ol v-if="situation.advice.steps.length" class="steps">
       <li v-for="(s, i) in situation.advice.steps" :key="i">
-        <button v-if="s.link" type="button" class="step-link" @click="go(s.link)">{{ s.text }}</button>
-        <span v-else>{{ s.text }}</span>
+        <button v-if="s.link" type="button" class="step-card" :aria-label="`打开${WORLD_LABEL[s.link.world]}：${s.text}`" @click="go(s.link)">
+          <span class="step-body">
+            <span class="step-where">{{ WORLD_LABEL[s.link.world] }}</span>
+            <span class="step-text">{{ s.text }}</span>
+          </span>
+          <span class="step-go" aria-hidden="true">›</span>
+        </button>
+        <span v-else class="step-plain">{{ s.text }}</span>
       </li>
     </ol>
 
@@ -111,8 +117,14 @@ function reject() {
       <p class="explanation">{{ situation.default.advice.explanation }}</p>
       <ol v-if="situation.default.advice.steps.length" class="steps">
         <li v-for="(s, i) in situation.default.advice.steps" :key="i">
-          <button v-if="s.link" type="button" class="step-link" @click="go(s.link)">{{ s.text }}</button>
-          <span v-else>{{ s.text }}</span>
+          <button v-if="s.link" type="button" class="step-card" :aria-label="`打开${WORLD_LABEL[s.link.world]}：${s.text}`" @click="go(s.link)">
+            <span class="step-body">
+              <span class="step-where">{{ WORLD_LABEL[s.link.world] }}</span>
+              <span class="step-text">{{ s.text }}</span>
+            </span>
+            <span class="step-go" aria-hidden="true">›</span>
+          </button>
+          <span v-else class="step-plain">{{ s.text }}</span>
         </li>
       </ol>
     </details>
@@ -160,7 +172,13 @@ function reject() {
           </div>
         </template>
       </div>
-      <el-button v-if="task.merged_into" class="merged" @click="go(task.merged_into)">查看并入的模式任务</el-button>
+      <button v-if="task.merged_into" type="button" class="step-card merged" :aria-label="`打开${WORLD_LABEL[task.merged_into.world]}：查看并入的模式任务`" @click="go(task.merged_into)">
+        <span class="step-body">
+          <span class="step-where">{{ WORLD_LABEL[task.merged_into.world] }}</span>
+          <span class="step-text">查看并入的模式任务</span>
+        </span>
+        <span class="step-go" aria-hidden="true">›</span>
+      </button>
 
       <h3>事件时间线</h3>
       <el-timeline class="timeline">
@@ -195,22 +213,67 @@ function reject() {
 }
 
 .steps {
-  margin: 0 0 4px;
-  padding-left: 20px;
-}
-
-.steps li {
-  margin-bottom: 6px;
-}
-
-.step-link {
-  font: inherit;
-  text-align: left;
-  color: var(--imc-accent);
-  background: none;
-  border: 0;
+  list-style: none;
+  margin: 0 0 8px;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.step-plain {
+  display: block;
+  padding: 2px 0;
+}
+
+.step-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: var(--imc-panel);
+  border: 1px solid var(--imc-line);
+  border-radius: var(--imc-radius);
   cursor: pointer;
+}
+
+.step-card:hover {
+  background: var(--imc-accent-soft);
+  border-color: var(--imc-accent-line);
+}
+
+.step-card:focus-visible {
+  outline: 2px solid var(--imc-accent);
+  outline-offset: 2px;
+}
+
+.step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.step-where {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--imc-accent);
+}
+
+.step-text {
+  line-height: 1.45;
+}
+
+.step-go {
+  margin-left: auto;
+  color: var(--imc-muted);
+  font-size: 18px;
+  line-height: 1;
 }
 
 .full {

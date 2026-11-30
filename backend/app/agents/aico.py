@@ -14,7 +14,7 @@ from ..definitions import Definition
 from ..world.models import Finding, Task
 from ..world.query import BAND_LABEL, CATEGORY_LABEL, LEVEL_LABEL, LEVEL_ORDER, PATTERN_SITES, SCOPE_LABEL, World, num
 from ..world.tools import Gateway
-from . import fault, inspection, knowledge, registry, risk, security, value  # noqa: F401  登记成员
+from . import analysis, aico_skills, fault, inspection, knowledge, registry, risk, security, value  # noqa: F401  登记成员并装入技能
 from .registry import AgentSpec, register
 from .risk import Assessment
 

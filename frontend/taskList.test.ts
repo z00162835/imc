@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { arrangeTasks, facetChoices, filterRows, historyClick, type TaskListRow } from './src/taskList.ts'
+import {
+  arrangeTasks,
+  facetChoices,
+  filterCatalog,
+  filterRows,
+  groupDevices,
+  historyClick,
+  initialDeviceFold,
+  revealDevice,
+  searchDeviceFold,
+  toggleMember,
+  type TaskListRow,
+} from './src/taskList.ts'
 
 function row(partial: Partial<TaskListRow> & Pick<TaskListRow, 'id' | 'title'>): TaskListRow {
   return { subtitle: '', tags: [], done: false, section: '需要处理', merged: false, ...partial }
@@ -70,6 +82,51 @@ test('筛租户保留原来的先后，搜索租户名，分级能筛到线索',
   assert.deepEqual(opened.rows.map((r) => r.id), [1, 4])
   assert.equal(opened.historyOpen, true)
   assert.deepEqual(facetChoices(['version', 'security', 'Joy公司', 'BIT公司']).map((o) => o.label), ['安全', '版本', 'BIT公司', 'Joy公司'])
+})
+
+test('租户、站点和设备按名称、位置和标签查找，顺序不变', () => {
+  const catalog: TaskListRow[] = [
+    row({ id: 1, title: 'BIT公司', subtitle: 'BIT公司', section: undefined, tenant: 'BIT公司' }),
+    row({ id: 2, title: '集团总部', subtitle: 'BIT公司', tags: [{ text: '核心站点' }], tenant: 'BIT公司' }),
+    row({ id: 3, title: 'JOY-SZ-FW', subtitle: '', section: 'Joy公司 · 深圳海岸城店', tenant: 'Joy公司' }),
+    row({ id: 4, title: 'FW-EDGE-01', subtitle: '', section: 'BIT公司 · 集团总部', tenant: 'BIT公司' }),
+  ]
+  assert.deepEqual(filterCatalog(catalog, '  ').map((r) => r.id), [1, 2, 3, 4])
+  assert.deepEqual(filterCatalog(catalog, 'joy-sz').map((r) => r.id), [3])
+  assert.deepEqual(filterCatalog(catalog, '海岸城').map((r) => r.id), [3])
+  assert.deepEqual(filterCatalog(catalog, '核心').map((r) => r.id), [2])
+  assert.deepEqual(filterCatalog(catalog, '没有这台'), [])
+})
+
+test('设备按租户和站点折叠，打开另一台时原来的站点仍展开', () => {
+  const devices = [
+    { id: 1, title: 'FW-EDGE-01', tenant: 'BIT公司', site: '集团总部', risks: 0 },
+    { id: 2, title: 'SW-CORE-01', tenant: 'BIT公司', site: '集团总部', risks: 1 },
+    { id: 3, title: 'FW-EDGE-11', tenant: 'BIT公司', site: '深圳研发中心', risks: 0 },
+    { id: 4, title: 'JOY-SZ-FW', tenant: 'Joy公司', site: '深圳海岸城店', risks: 1 },
+  ]
+  const groups = groupDevices(devices)
+  assert.deepEqual(groups.map((g) => g.tenant), ['BIT公司', 'Joy公司'])
+  assert.deepEqual(groups[0].sites.map((s) => [s.site, s.rows.map((r) => r.id), s.risks]), [
+    ['集团总部', [1, 2], 1],
+    ['深圳研发中心', [3], 0],
+  ])
+  assert.equal(groups[0].count, 3)
+  assert.equal(groups[1].risks, 1)
+
+  const home = initialDeviceFold('BIT公司', '集团总部')
+  assert.deepEqual(home.tenants, ['BIT公司'])
+  assert.equal(home.sites.length, 1)
+  const closed = { ...home, sites: toggleMember(home.sites, home.sites[0]) }
+  assert.deepEqual(closed.sites, [])
+  const opened = revealDevice(closed, 'Joy公司', '深圳海岸城店')
+  assert.deepEqual(opened.tenants, ['BIT公司', 'Joy公司'])
+  assert.equal(opened.sites.length, 1)
+  const kept = revealDevice(revealDevice(home, 'Joy公司', '深圳海岸城店'), 'BIT公司', '深圳研发中心')
+  assert.equal(kept.sites.length, 3)
+  const hits = searchDeviceFold(devices.filter((d) => d.site === '深圳海岸城店'))
+  assert.deepEqual(hits.tenants, ['Joy公司'])
+  assert.equal(hits.sites.length, 1)
 })
 
 test('连点历史标题的第二下不改变展开状态', () => {

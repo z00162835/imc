@@ -423,10 +423,10 @@ def test_ac25_follow_ups_and_clarification(api):
     assert sit["suggestions"] == ["这是什么问题", "怎么处理", "审核通过后会发生什么", "不处理会怎样"]
     sit = api.say("risk", t.id, "怎么处理")["situation"]
     assert sit["suggestions"] == ["这是什么问题", "审核通过后会发生什么", "不处理会怎样", "谁发现的"]
-    # 对不上：写成澄清轮，候选是还没问过的建议问题，焦点不变
+    # 落在业务领域以外：拒答，焦点和建议问题都不变
     out = api.say("risk", t.id, "今天天气怎么样")
-    assert out["turn"]["kind"] == "clarify" and out["situation"] == sit
-    assert out["turn"]["reply"].startswith("请选一句，或选其他后自己写。")
+    assert out["turn"]["kind"] == "decline" and out["situation"] == sit
+    assert out["turn"]["reply"].startswith("这个问题不在我的业务领域里。")
     for text in ("这是什么问题", "审核通过后会发生什么", "不处理会怎样"):
         assert text in [c["text"] for c in out["turn"]["candidates"]]
     # 处理中的任务先建议审核相关的问题
@@ -470,7 +470,7 @@ def test_ac23_anthropic_compatible_client(monkeypatch):
     assert body["model"] == "demo-model" and "怎么处理" in body["messages"][0]["content"]
     assert body["system"] is aico_llm.UNDERSTAND_PROMPT
     assert body["max_tokens"] == 1024 and "temperature" not in body
-    assert [s.id for s in aico_llm.AICO.steps] == ["route", "understand", "task", "model", "lookup", "compose", "principle"]
+    assert [s.id for s in aico_llm.AICO.steps] == ["route", "understand", "compose", "principle", "lookup", "model", "task", "term"]
     assert "tools" not in body
     assert [tool.name for tool in aico_llm.AICO.step("lookup").tools] == ["find", "describe", "web"]
     assert [tool.name for tool in aico_llm.AICO.step("task").tools] == ["look"]

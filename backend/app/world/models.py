@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -182,8 +182,49 @@ class Turn(Base):
     subject_id: Mapped[str | None] = mapped_column(String, nullable=True)  # Kanban 为空
     text: Mapped[str] = mapped_column(Text)
     reply: Mapped[str] = mapped_column(Text)
-    kind: Mapped[str] = mapped_column(String)  # focus | answer | out_of_scope | clarify | unrecognized | reset
+    kind: Mapped[str] = mapped_column(String)  # focus | answer | out_of_scope | decline | clarify | unrecognized | reset
     focus: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     # 这一轮是怎么得出的：理解和措辞各走的哪条路径、材料的指纹、模型写的文字（SPEC 第 9.6 节）
     composed: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ReportTemplate(Base):
+    """租户的报告模板。站点报告和设备报告用所属租户的这份。"""
+
+    __tablename__ = "report_template"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenant.id"), unique=True)
+    body: Mapped[dict[str, Any]] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class Report(Base):
+    """分析 Agent 生成并保存的 PDF。再生成一份不覆盖上一份。"""
+
+    __tablename__ = "report"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_type: Mapped[str] = mapped_column(String)  # tenant | site | device
+    subject_id: Mapped[int] = mapped_column(Integer)
+    subject_name: Mapped[str] = mapped_column(String)
+    tenant_id: Mapped[int] = mapped_column(Integer)
+    trigger: Mapped[str] = mapped_column(String)  # dialogue | manual | schedule
+    filename: Mapped[str] = mapped_column(String)
+    pdf: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ReportSchedule(Base):
+    """一个主体最多一条定时生成任务。"""
+
+    __tablename__ = "report_schedule"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_type: Mapped[str] = mapped_column(String)
+    subject_id: Mapped[int] = mapped_column(Integer)
+    cadence: Mapped[str] = mapped_column(String)  # daily | weekly
+    hour: Mapped[int] = mapped_column(Integer)
+    weekday: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 周一为 1
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run_at: Mapped[str] = mapped_column(String)
+    last_run_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_report_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

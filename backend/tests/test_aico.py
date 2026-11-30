@@ -51,9 +51,9 @@ def test_ac9_out_of_scope_and_unrecognized(api):
     out = check_contract(api, "risk", t.id, "换成 Wi-Fi 6 那个机会")
     assert out["turn"]["kind"] == "out_of_scope" and out["situation"] == before
     out = check_contract(api, "risk", t.id, "今天天气怎么样")
-    assert out["turn"]["kind"] == "clarify" and out["situation"] == before
+    assert out["turn"]["kind"] == "decline" and out["situation"] == before
     for world, sid in (("tenant", api.tenant().id), ("device", api.device("AC-01").id), ("agent", "aico"), ("kanban", None)):
-        assert check_contract(api, world, sid, "今天天气怎么样")["turn"]["kind"] == "clarify"
+        assert check_contract(api, world, sid, "今天天气怎么样")["turn"]["kind"] == "decline"
 
 
 def test_ac9_failover_question_is_impact_not_out_of_scope(api):
@@ -193,7 +193,7 @@ def test_ac10_out_of_scope_keeps_focus_and_reset_clears(api):
     assert r.json()["situation"]["focus"] is None
     assert api.situation("risk", t.id)["focus"] is None
     turns = api.get(f"/aico/conversations/{conv['id']}/turns").json()
-    assert [x["kind"] for x in turns] == ["focus", "out_of_scope", "clarify", "reset"]
+    assert [x["kind"] for x in turns] == ["focus", "out_of_scope", "decline", "reset"]
 
     # 本来没有焦点时再重置：不增加轮，也不新建对话
     api.post("/aico/reset", {"world": "risk", "subject_id": t.id})
@@ -288,11 +288,14 @@ def test_ac12_related_groups_and_agents(api):
     site_groups = [g["group"] for g in api.situation("site", api.site("集团总部").id)["related"]]
     assert "成立的事态" not in site_groups
     agents = api.get("/agents").json()
-    assert [a["id"] for a in agents] == ["aico", "risk", "value", "fault", "inspection", "security", "knowledge"]
+    assert [a["id"] for a in agents] == ["aico", "risk", "value", "analysis", "fault", "inspection", "security", "knowledge"]
     for a in agents:
         sit = api.situation("agent", a["id"])
-        assert [g["group"] for g in sit["related"]] == ["定义", "任务", "事件", "协作成员"]
-        assert len(sit["subject"]["graph"]["nodes"]) == 9
+        groups = ["定义", "任务", "事件", "协作成员"]
+        if a["id"] == "analysis":
+            groups.append("报告")
+        assert [g["group"] for g in sit["related"]] == groups
+        assert len(sit["subject"]["graph"]["nodes"]) == 10
 
 
 def test_ac12_definition_copy_in_default_situations(api):

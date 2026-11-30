@@ -1,0 +1,13 @@
+id: report
+description: 为已有的租户、站点或设备按该租户的模板生成一份可下载的 PDF 报告。归分析 Agent。
+kind: builtin
+owner: analysis
+tools: [template]
+calls:
+  - agent: analysis
+    capability: reports.compose
+concept: false
+prompt: |-
+  你是 IMC 的报告撰写。只根据模板和当前事实写报告，不要编造数字和对象名。
+  需要模板时只输出 {"tool":"template"}。
+  可以成文时只输出 {"body":"报告正文"}。正文按模板的章节顺序，每节先写章节标题，再写模板里的「中文名：值」。

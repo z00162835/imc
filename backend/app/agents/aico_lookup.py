@@ -1,7 +1,7 @@
 """把一句话落到语义世界里已有的对象上（SPEC 第 9.7 节）。
 
 规则或术语已经命中时不要调用这里。别名按最长匹配：设备全名，角色加类型，类型，租户简称。
-唯一命中才打开页面。对不上唯一对象时列出候选。没有命令和报告这两项能力。
+唯一命中才打开页面。对不上唯一对象时列出候选。没有下发或查找命令这项能力。报告由分析 Agent 生成。
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from typing import Any
 from ..services.situation import Situations
 from ..world.query import KIND_LABEL, ROLE_LABEL
 
-_CAPABILITY = ("命令", "下发", "报告")
+_CAPABILITY = ("命令", "下发")
 _ROLE_KIND = (
     ("核心交换机", "core", "switch"),
     ("出口防火墙", "edge", "firewall"),
@@ -25,7 +25,7 @@ _KIND = (
     ("无线控制器", "ac"),
     ("AP", "ap"),
 )
-_CANNOT = "语义世界不能下发或查找命令，也不能生成报告。"
+_CANNOT = "不能下发或查找命令。"
 
 
 def _roster(sits: Situations, devices: list, label: str) -> str:

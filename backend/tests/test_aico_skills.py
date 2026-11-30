@@ -165,15 +165,16 @@ def test_ac31_route_rule_skips_the_loop_and_loop_keeps_the_rule_intent(api):
     assert all(_tools(system) != ["look"] for system in locked.systems)
 
 
-def test_ac31_gate_skips_the_loop(api):
-    model = ScriptModel([{"skill": "task"}])
+def test_ac31_gate_still_routes_before_the_rule(api):
+    model = ScriptModel([{"route": "rule"}, {"skill": "task"}])
     aico_llm.use(model)
     task = _wifi(api)
     out = api.say("value", task.id, "换成别的")
     assert out["turn"]["kind"] == "out_of_scope"
-    assert model.systems == []
+    assert len(model.systems) == 1
+    assert _tools(model.systems[0]) == []
     weather = api.say("value", task.id, "今天天气怎么样")
-    assert weather["turn"]["kind"] == "clarify"
+    assert weather["turn"]["kind"] == "decline"
 
 
 def test_ac31_unclear_question_selects_a_skill_then_only_its_tools(api):
@@ -242,10 +243,34 @@ def test_ac31_concept_stops_at_the_shared_budget(api, search):
     assert "商机得分" in out["turn"]["reply"]
 
     search.queries.clear()
-    aico_llm.use(ScriptModel([{"route": "loop"}, {"tool": "web", "query": "应被拒绝"}]))
+    held = ScriptModel([{"route": "loop"}, {"tool": "web", "query": "应被拒绝"}])
+    aico_llm.use(held)
     ticks = iter([0, 100])
     aico_search.use_clock(lambda: next(ticks, 100))
     out = api.say("value", task.id, "给出价值分析的模型描述")
     assert search.queries == []
+    assert held.steps == [{"tool": "web", "query": "应被拒绝"}]
     assert "商机得分" in out["turn"]["reply"]
     aico_search.use_clock(None)
+
+
+def test_ac31_skill_loop_checks_the_clock_before_the_next_call(api):
+    task = _wifi(api)
+    model = ScriptModel([
+        {"route": "loop"},
+        {"skill": "task"},
+        {"tool": "look"},
+        {"kind": "ask", "intent": "how", "objects": []},
+    ])
+    aico_llm.use(model)
+    reads = {"n": 0}
+
+    def clock():
+        reads["n"] += 1
+        return 0 if reads["n"] <= 2 else 100
+
+    aico_search.use_clock(clock)
+    out = api.say("value", task.id, "这事儿咋整")
+    aico_search.use_clock(None)
+    assert out["turn"]["kind"] == "clarify"
+    assert model.steps == [{"kind": "ask", "intent": "how", "objects": []}]

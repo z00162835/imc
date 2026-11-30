@@ -7,12 +7,15 @@ import queue
 import threading
 from typing import Any, Iterator
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, Header, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ..agents import aico_dialog, aico_llm, registry
+from ..agents import aico_dialog, aico_llm, aico_skills, analysis, registry
+from ..world.tools import Gateway
 from ..agents.registry import LAYER_LABEL
 from ..db import reset_world
 from ..demo import events as demo_events
@@ -118,29 +121,39 @@ def tasks(flow: str, user: User = Depends(get_user), session: Session = Depends(
 def objects(type: str, user: User = Depends(get_user), session: Session = Depends(get_session)) -> list[dict[str, Any]]:
     sits = Situations(session, user)
     scope, w = sits.scope, sits.w
+    tenant_of: dict[int, str] = {}
     if type == "tenant":
         rows = [(t, w.customer(t.customer_id).name) for t in scope.tenants()]
     elif type == "site":
         rows = [(s, w.tenant(s.tenant_id).name) for s in scope.sites()]
     elif type == "device":
-        rows = [(d, w.site(d.site_id).name) for d in scope.devices()]
+        # 段与段按租户名、站点既有顺序；段内保持设备的既有顺序
+        packed = []
+        for device in scope.devices():
+            site = w.site(device.site_id)
+            tenant_name = w.tenant(site.tenant_id).name
+            packed.append((device, site.name, tenant_name, site.id))
+        packed.sort(key=lambda item: (item[2], item[3], item[0].id))
+        rows = [(device, site_name) for device, site_name, _tenant_name, _site_id in packed]
+        tenant_of = {device.id: tenant_name for device, _site_name, tenant_name, _site_id in packed}
     else:
         raise ApiError(422, "type 只能是 tenant、site 或 device")
     out = []
     for obj, parent in rows:
         ref = [{"type": type, "id": obj.id}]
-        out.append(
-            {
-                "id": obj.id,
-                "type": type,
-                "name": obj.name,
-                "parent_name": parent,
-                "criticality": w.criticality(obj) if type == "site" else None,
-                "open_risks": len(sits.tasks_in(ref, "risk")),
-                "open_values": len(sits.tasks_in(ref, "value")),
-                "leads": 0 if type == "device" else len(scope.leads(sits._expand(ref)[1])),
-            }
-        )
+        item = {
+            "id": obj.id,
+            "type": type,
+            "name": obj.name,
+            "parent_name": parent,
+            "criticality": w.criticality(obj) if type == "site" else None,
+            "open_risks": len(sits.tasks_in(ref, "risk")),
+            "open_values": len(sits.tasks_in(ref, "value")),
+            "leads": 0 if type == "device" else len(scope.leads(sits._expand(ref)[1])),
+        }
+        if type == "device":
+            item["tenant_name"] = tenant_of[obj.id]
+        out.append(item)
     return out
 
 
@@ -172,13 +185,112 @@ def situation(
     id: str,
     default: bool = False,
     turn_id: int | None = None,
+    report_type: str | None = None,
+    report_subject: int | None = None,
     user: User = Depends(get_user),
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
-    return aico_dialog.situation_for(session, user, world, id, default, turn_id)
+    return aico_dialog.situation_for(
+        session, user, world, id, default, turn_id, report_type=report_type, report_subject=report_subject
+    )
+
+
+class TemplateIn(BaseModel):
+    tenant: list[dict[str, Any]]
+    site: list[dict[str, Any]]
+    device: list[dict[str, Any]]
+
+
+class ScheduleIn(BaseModel):
+    subject_type: str
+    subject_id: int
+    cadence: str
+    hour: int
+    weekday: int | None = None
+
+
+class ReportIn(BaseModel):
+    subject_type: str
+    subject_id: int
+
+
+@router.get("/agents/analysis/template")
+def default_report_template(user: User = Depends(get_user)) -> dict[str, Any]:
+    return analysis.DEFAULT_TEMPLATE
+
+
+@router.get("/agents/analysis/templates/{tenant_id}")
+def report_template(tenant_id: int, user: User = Depends(get_user), session: Session = Depends(get_session)) -> dict[str, Any]:
+    return analysis.template_of(session, tenant_id).body
+
+
+@router.put("/agents/analysis/templates/{tenant_id}")
+def save_report_template(
+    tenant_id: int, body: TemplateIn, user: User = Depends(get_user), session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    return Gateway(session).save_report_template(analysis.ID, tenant_id, body.model_dump())
+
+
+@router.get("/agents/analysis/reports")
+def report_list(
+    subject_type: str | None = None,
+    subject_id: int | None = None,
+    user: User = Depends(get_user),
+    session: Session = Depends(get_session),
+) -> list[dict[str, Any]]:
+    Gateway(session).require(analysis.ID, "reports.list")
+    return [analysis.report_row(session, row) for row in analysis.list_reports(session, subject_type, subject_id)]
+
+
+@router.post("/agents/analysis/reports")
+def report_now(body: ReportIn, user: User = Depends(get_user), session: Session = Depends(get_session)) -> dict[str, Any]:
+    report = Gateway(session).compose_report(analysis.ID, body.subject_type, body.subject_id, "manual")
+    return analysis.report_row(session, report)
+
+
+@router.get("/agents/analysis/reports/{report_id}/file")
+def report_file(report_id: int, user: User = Depends(get_user), session: Session = Depends(get_session)) -> Response:
+    Gateway(session).require(analysis.ID, "reports.list")
+    report = analysis.get_report(session, report_id)
+    return Response(
+        content=report.pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(report.filename)}"},
+    )
+
+
+@router.get("/agents/analysis/schedules")
+def report_schedules(user: User = Depends(get_user), session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+    Gateway(session).require(analysis.ID, "reports.schedule")
+    return analysis.list_schedules(session)
+
+
+@router.post("/agents/analysis/schedules")
+def report_schedule_create(body: ScheduleIn, user: User = Depends(get_user), session: Session = Depends(get_session)) -> dict[str, Any]:
+    return Gateway(session).create_report_schedule(analysis.ID, body.subject_type, body.subject_id, body.cadence, body.hour, body.weekday)
+
+
+@router.post("/agents/analysis/schedules/{schedule_id}/pause")
+def report_schedule_pause(schedule_id: int, user: User = Depends(get_user), session: Session = Depends(get_session)) -> dict[str, Any]:
+    return Gateway(session).set_report_schedule(analysis.ID, schedule_id, False)
+
+
+@router.post("/agents/analysis/schedules/{schedule_id}/resume")
+def report_schedule_resume(schedule_id: int, user: User = Depends(get_user), session: Session = Depends(get_session)) -> dict[str, Any]:
+    return Gateway(session).set_report_schedule(analysis.ID, schedule_id, True)
+
+
+@router.post("/agents/analysis/schedules/run")
+def report_schedule_run(user: User = Depends(get_user), session: Session = Depends(get_session)) -> dict[str, Any]:
+    return {"generated": Gateway(session).run_due_reports(analysis.ID)}
 
 
 # ---- AICO ----
+
+
+@router.get("/aico/skills")
+def aico_skills_menu(user: User = Depends(get_user)) -> list[dict[str, str]]:
+    return aico_skills.slash_catalog()
 
 
 @router.get("/aico/conversations")
@@ -201,6 +313,11 @@ def conversation_turns(conversation_id: int, user: User = Depends(get_user), ses
     conv = aico_dialog.get_own(session, user, conversation_id)
     sits = Situations(session, user)
     return [aico_dialog.turn_json(sits, conv, t) for t in aico_dialog.turns(session, conv)]
+
+
+@router.get("/aico/log")
+def aico_log(q: str = "", world: str = "", user: User = Depends(get_user), session: Session = Depends(get_session)):
+    return aico_dialog.journal(session, user, q, world or None)
 
 
 @router.post("/aico")

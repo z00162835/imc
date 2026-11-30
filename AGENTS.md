@@ -27,7 +27,7 @@ npm run build    # vue-tsc 类型检查 + 打包
 ```
 backend/app/world/        语义世界：表、种子、只读视图（query）、工具网关（tools）
 backend/app/definitions/  风险和价值的预制定义、讲解内容、严重度和评分；术语表
-backend/app/agents/       七个成员：registry 登记，aico 调度，aico_dialog 管对话和焦点，aico.yaml 是对话循环、提示词和工具配置，aico_llm 按配置接模型
+backend/app/agents/       八个成员：registry 登记，aico 调度，aico_dialog 管对话和焦点，aico.yaml 是对话循环，技能在 skills/，aico_llm 按配置接模型。分析 Agent 生成 PDF 报告
 backend/app/services/     权限、任务流转、Kanban、事态拼装
 backend/app/demo/         模拟事件
 backend/app/api/routes.py SPEC 第 11 节的全部接口
@@ -46,7 +46,7 @@ frontend/src/stores/      workbench（身份、当前世界和主体）、aico�
 ## 约定
 
 - 发现、评估、归并、执行、复评是确定性的，不调用 LLM。只有 AICO 的对话用模型理解问法和措辞（循环、提示词和工具在 `agents/aico.yaml`，调用在 `agents/aico_llm.py`，SPEC 第 9.6 节）：
-  - 配置了模型时，先让模型选择走规则还是走模型循环。选模型循环时先用规则；规则已经给出类型时，循环只补充观察，不能改类型。默认技能 `task` 在规则已经锁定时不再调用 `look`，世界句写好后可以再写一段一般原理；检查不过只丢掉原理段。选技能的请求不带工具；循环里只有该技能的只读工具（`look`、`glossary`、`definition`、`formula`、`find`、`describe`）。评估模型不进分类循环，概念句最多 1 次 `web`，且只在路由选了模型循环时写；其余技能的 `web` 最多 8 次。整轮工具不超过 12 次、墙钟不超过 45 秒。模型不能写世界。回答里的数字和对象名由 `services/situation.py` 或世界检索拼出，模型的文字要通过 `aico_dialog.grounded` 的检查。概念句另写，检查不过只丢掉概念句。等待时 `POST /api/aico/stream` 把固定说法的步骤推到界面上，回答正文仍一次返回。
+  - 配置了模型时，每一句都先让模型选择走规则还是走模型循环，重置和越界也不跳过这次路由。选模型循环时先用规则；规则已经给出类型时，循环只补充观察，不能改类型。默认技能 `task` 在规则已经锁定时不再调用 `look`，世界句写好后可以再写一段一般原理；检查不过只丢掉原理段。选技能的请求不带工具；循环里只有该技能的只读工具（`look`、`glossary`、`definition`、`formula`、`find`、`describe`）。评估模型不进分类循环，概念句最多 1 次 `web`，且只在路由选了模型循环时写；其余技能的 `web` 最多 8 次。整轮工具不超过 12 次、墙钟不超过 45 秒。模型不能写世界。回答里的数字和对象名由 `services/situation.py` 或世界检索拼出，模型的文字要通过 `aico_dialog.grounded` 的检查。概念句另写，检查不过只丢掉概念句。等待时 `POST /api/aico/stream` 把固定说法的步骤推到界面上，回答正文仍一次返回。
   - 没有配置模型、调用出错或检查不过时，退到规则匹配（`aico_dialog._match`）和模板文字。新增问题类型必须先有这条确定性路径和测试。
   - 模型由环境变量 `IMC_LLM_BASE_URL`、`IMC_LLM_API_KEY`、`IMC_LLM_MODEL` 配置。密钥只从环境变量读，不写进代码、数据库、日志和接口响应，不进版本库。
   - 测试不联网：`conftest.py` 默认 `aico_llm.use(None)`，测模型路径时换成假的模型。

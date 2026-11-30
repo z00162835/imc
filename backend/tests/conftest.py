@@ -114,9 +114,12 @@ def no_model():
     """测试默认不接模型，走确定性路径；要测模型路径的用例自己 `aico_llm.use(假模型)`。"""
     aico_llm.use(None)
     aico_search.use(None)
+    analysis_mod = __import__("app.agents.analysis", fromlist=["use_clock"])
+    analysis_mod.use_clock(None)
     yield
     aico_llm.reset()
     aico_search.reset()
+    analysis_mod.use_clock(None)
 
 
 @pytest.fixture

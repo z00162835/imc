@@ -172,3 +172,50 @@ class Gateway:
         self.session.add(turn)
         self.session.flush()
         return turn
+
+    # ---- 分析 Agent 的报告。不是网络事实，不走 world.apply_action ----
+    def compose_report(self, caller: str, subject_type: str, subject_id: int, trigger: str, body: str | None = None):
+        self.require(caller, "reports.compose")
+        from ..agents import analysis
+
+        report = analysis.compose(self.session, subject_type, subject_id, trigger, body)
+        self.log(caller, "report", None, f"生成报告：{report.subject_name}")
+        return report
+
+    def save_report_template(self, caller: str, tenant_id: int, body: Any) -> dict[str, Any]:
+        self.require(caller, "reports.template")
+        from ..agents import analysis
+
+        saved = analysis.save_template(self.session, tenant_id, body)
+        tenant = analysis.World(self.session).tenant(tenant_id)
+        name = tenant.name if tenant else str(tenant_id)
+        self.log(caller, "template", None, f"更新报告模板：{name}")
+        return saved
+
+    def create_report_schedule(self, caller: str, subject_type: str, subject_id: int, cadence: str, hour: int, weekday: int | None):
+        self.require(caller, "reports.schedule")
+        from ..agents import analysis
+
+        row = analysis.create_schedule(self.session, subject_type, subject_id, cadence, hour, weekday)
+        self.log(caller, "schedule", None, f"设置定时生成：{row['subject_type']} {row['subject_id']} {row['cadence']} {row['hour']} 点")
+        return row
+
+    def set_report_schedule(self, caller: str, schedule_id: int, enabled: bool):
+        self.require(caller, "reports.schedule")
+        from ..agents import analysis
+
+        row = analysis.set_schedule_enabled(self.session, schedule_id, enabled)
+        word = "恢复" if enabled else "暂停"
+        self.log(caller, "schedule", None, f"{word}定时生成：{row['subject_type']} {row['subject_id']}")
+        return row
+
+    def run_due_reports(self, caller: str) -> list[int]:
+        self.require(caller, "reports.schedule")
+        from ..agents import analysis
+
+        generated: list[int] = []
+        for row in analysis.due_schedules(self.session):
+            report = self.compose_report(caller, row.subject_type, row.subject_id, "schedule")
+            analysis.mark_ran(self.session, row, report.id)
+            generated.append(report.id)
+        return generated

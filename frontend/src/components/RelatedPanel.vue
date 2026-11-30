@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import type { RelatedItem, Situation } from '../api'
 import { linkPath } from '../labels'
 
 const props = defineProps<{ situation: Situation }>()
+const route = useRoute()
 const router = useRouter()
 
 const focusedIds = computed(() => props.situation.emphasis?.item_ids ?? [])
@@ -14,6 +15,10 @@ const state = (item: RelatedItem) => {
 }
 
 function open(item: RelatedItem) {
+  if (item.report_id) {
+    router.replace({ query: { ...route.query, report: String(item.report_id) } })
+    return
+  }
   if (item.link) router.push(linkPath(item.link))
 }
 </script>
@@ -24,14 +29,14 @@ function open(item: RelatedItem) {
     <div class="groups">
       <div v-for="g in situation.related" :key="g.group" class="group">
         <h3>{{ g.group }} <span class="muted">{{ g.items.length }}</span></h3>
-        <p v-if="!g.items.length" class="muted none">无</p>
+        <p v-if="!g.items.length" class="muted none">{{ g.group === '报告' ? '还没有' : '无' }}</p>
         <component
-          :is="item.link ? 'button' : 'div'"
+          :is="item.link || item.report_id ? 'button' : 'div'"
           v-for="item in g.items"
           :key="item.id"
           class="item"
-          :class="[state(item), { link: item.link }]"
-          :type="item.link ? 'button' : undefined"
+          :class="[state(item), { link: item.link || item.report_id }]"
+          :type="item.link || item.report_id ? 'button' : undefined"
           @click="open(item)"
         >
           <span class="label">{{ item.label }}</span>

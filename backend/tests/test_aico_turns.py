@@ -56,7 +56,7 @@ def test_ac26_unrecognized_keeps_the_viewed_turn(api):
     first = api.say("risk", t.id, "为什么是高风险")
     api.say("risk", t.id, "怎么处理")
     viewed = api.situation("risk", t.id, turn_id=first["turn"]["id"])
-    for text, kind in (("今天天气怎么样", "clarify"), ("换成 Wi-Fi 6 那个机会", "out_of_scope")):
+    for text, kind in (("今天天气怎么样", "decline"), ("换成 Wi-Fi 6 那个机会", "out_of_scope")):
         out = api.post("/aico", {"world": "risk", "subject_id": t.id, "text": text, "turn_id": first["turn"]["id"]}).json()
         assert out["turn"]["kind"] == kind and out["situation"] == viewed
 
@@ -119,3 +119,30 @@ def test_ac26_invalid_turn_is_404_and_writes_nothing(api):
     api.post("/aico/conversations", {"world": "kanban"})
     refused("risk", t.id, focus)
     refused("kanban", None, kanban)
+
+
+def test_ac35_cross_world_log_is_per_user_and_read_only(api):
+    t = uplink_task(api)
+    risk = api.say("risk", t.id, "为什么是高风险")
+    kanban = api.say("kanban", None, "什么是风险分")
+    api.say("risk", t.id, "怎么处理", user=api.li)
+    before = api.get("/aico/log").json()
+
+    api.post("/aico/conversations", {"world": "site"})
+    rows = api.get("/aico/log").json()
+    assert rows == before
+    assert [row["text"] for row in rows] == ["什么是风险分", "为什么是高风险"]
+    assert rows[0]["kind"] == "answer" and rows[0]["subject_title"] == "工作台"
+    assert rows[0]["reply"] == kanban["turn"]["reply"]
+    assert rows[0]["conversation_title"]
+    assert rows[1]["kind"] == "focus"
+    assert rows[1]["reply"] == risk["turn"]["reply"]
+    assert "集团总部" in rows[1]["subject_title"]
+
+    assert [row["text"] for row in api.get("/aico/log", q="集团总部").json()] == ["为什么是高风险"]
+    assert [row["text"] for row in api.get("/aico/log", world="kanban").json()] == ["什么是风险分"]
+    assert api.get("/aico/log", world="nope").status_code == 422
+
+    assert [row["text"] for row in api.get("/aico/log", user=api.li).json()] == ["怎么处理"]
+    assert api.post("/demo/reset").status_code == 200
+    assert api.get("/aico/log").json() == []

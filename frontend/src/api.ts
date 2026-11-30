@@ -74,6 +74,8 @@ export interface ObjectRow {
   type: string
   name: string
   parent_name: string
+  /** 设备所属租户；站点的上级已经是租户，租户没有这一项 */
+  tenant_name?: string
   /** 站点的关键性：core | important | general；其他对象为空 */
   criticality: string | null
   open_risks: number
@@ -216,6 +218,8 @@ export interface RelatedItem {
   label: string
   detail: string
   link: Link | null
+  /** 分析 Agent 的一份已生成报告 */
+  report_id?: number
 }
 
 export interface Situation {
@@ -282,14 +286,21 @@ export interface Turn {
   concept?: string
   /** 概念句留下时的摘录标题和链接，不含摘录正文 */
   sources?: { title: string; url: string }[]
-  kind: 'focus' | 'answer' | 'out_of_scope' | 'clarify' | 'unrecognized' | 'reset'
-  /** 澄清轮的候选原文。其他轮为空数组 */
+  kind: 'focus' | 'answer' | 'out_of_scope' | 'decline' | 'clarify' | 'unrecognized' | 'reset'
+  /** 澄清轮和拒答轮的候选原文。其他轮为空数组 */
   candidates?: { text: string; intent: string }[]
   /** 这一轮做过的步骤，固定说法 */
   steps?: { id: string; label: string }[]
   /** 这一轮的理解和措辞各走的哪条路径：llm、rule（规则匹配）、template（模板文字） */
   via: { understand: 'llm' | 'rule'; compose: 'llm' | 'template' } | null
+  /** 这一轮生成的报告。没有时为空 */
+  report_id?: number | null
   created_at: string
+}
+
+/** 跨世界对话记录里的一轮，比对话轮多对话标题 */
+export interface LogTurn extends Turn {
+  conversation_title: string
 }
 
 export interface SayResult {
@@ -298,7 +309,12 @@ export interface SayResult {
   situation?: Situation
   emphasis?: KanbanData['emphasis']
   /** 唯一命中已有对象时，打开那个世界的页面 */
-  navigate?: { world: 'device' | 'tenant' | 'site'; id: number; conversation_id: number } | null
+  navigate?: {
+    world: World
+    id: number | string
+    conversation_id?: number
+    query?: Record<string, string>
+  } | null
 }
 
 export interface DemoEvent {
@@ -348,6 +364,14 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 const get = <T>(path: string) => request<T>('GET', path)
 const post = <T>(path: string, body: unknown = {}) => request<T>('POST', path, body)
 
+async function fileBlob(path: string): Promise<Blob> {
+  const headers: Record<string, string> = {}
+  if (userId !== null) headers['X-User-Id'] = String(userId)
+  const res = await fetch(`/api${path}`, { headers })
+  if (!res.ok) throw new ApiError(res.status, '下载失败')
+  return res.blob()
+}
+
 export const api = {
   bootstrap: () => get<{ users: UserInfo[]; default_user_id: number; aico_model: string | null }>('/bootstrap'),
   // turnId：按轮查看，按那一轮的筛选高亮
@@ -359,15 +383,31 @@ export const api = {
   objects: (type: 'tenant' | 'site' | 'device') => get<ObjectRow[]>(`/objects?type=${type}`),
   agents: () => get<AgentRow[]>('/agents'),
   // turnId：按轮查看，返回那一轮回答下的事态
-  situation: (world: World, id: number | string, turnId: number | null = null) =>
-    get<Situation>(
-      `/situations?world=${world}&id=${encodeURIComponent(String(id))}${turnId === null ? '' : `&turn_id=${turnId}`}`,
-    ),
+  situation: (
+    world: World,
+    id: number | string,
+    turnId: number | null = null,
+    report: { type?: string; subject?: string } = {},
+  ) => {
+    const params = new URLSearchParams({ world, id: String(id) })
+    if (turnId !== null) params.set('turn_id', String(turnId))
+    if (report.type) params.set('report_type', report.type)
+    if (report.subject) params.set('report_subject', report.subject)
+    return get<Situation>(`/situations?${params}`)
+  },
 
+  slashSkills: () => get<{ id: string; description: string }[]>('/aico/skills'),
   conversations: (world: AnyWorld) => get<Conversation[]>(`/aico/conversations?world=${world}`),
   newConversation: (world: AnyWorld) => post<Conversation>('/aico/conversations', { world }),
   selectConversation: (id: number) => post<Conversation>(`/aico/conversations/${id}/select`),
   turns: (id: number) => get<Turn[]>(`/aico/conversations/${id}/turns`),
+  journal: (q = '', world = '') => {
+    const params = new URLSearchParams()
+    if (q) params.set('q', q)
+    if (world) params.set('world', world)
+    const qs = params.toString()
+    return get<LogTurn[]>(`/aico/log${qs ? `?${qs}` : ''}`)
+  },
   // turnId：在按轮查看的页面上追问，承接正在看的那一轮
   say: (world: AnyWorld, subjectId: number | string | null, text: string, turnId: number | null = null) =>
     post<SayResult>('/aico', { world, subject_id: subjectId, text, turn_id: turnId }),
@@ -435,4 +475,65 @@ export const api = {
   demoEvents: () => get<DemoEvent[]>('/demo/events'),
   triggerEvent: (id: string) => post<EventResult>(`/demo/events/${id}`),
   demoReset: () => post<{ ok: boolean }>('/demo/reset'),
+
+  defaultReportTemplate: () => get<ReportTemplate>('/agents/analysis/template'),
+  reportTemplate: (tenantId: number) => get<ReportTemplate>(`/agents/analysis/templates/${tenantId}`),
+  saveReportTemplate: (tenantId: number, body: ReportTemplate) =>
+    request<ReportTemplate>('PUT', `/agents/analysis/templates/${tenantId}`, body),
+  reports: (subjectType = '', subjectId = '') => {
+    const params = new URLSearchParams()
+    if (subjectType) params.set('subject_type', subjectType)
+    if (subjectId) params.set('subject_id', subjectId)
+    const qs = params.toString()
+    return get<ReportRow[]>(`/agents/analysis/reports${qs ? `?${qs}` : ''}`)
+  },
+  composeReport: (subjectType: string, subjectId: number) =>
+    post<ReportRow>('/agents/analysis/reports', { subject_type: subjectType, subject_id: subjectId }),
+  reportFile: (id: number) => fileBlob(`/agents/analysis/reports/${id}/file`),
+  reportSchedules: () => get<ReportSchedule[]>('/agents/analysis/schedules'),
+  createReportSchedule: (body: {
+    subject_type: string
+    subject_id: number
+    cadence: string
+    hour: number
+    weekday?: number | null
+  }) => post<ReportSchedule>('/agents/analysis/schedules', body),
+  pauseReportSchedule: (id: number) => post<ReportSchedule>(`/agents/analysis/schedules/${id}/pause`),
+  resumeReportSchedule: (id: number) => post<ReportSchedule>(`/agents/analysis/schedules/${id}/resume`),
+}
+
+export interface ReportSection {
+  title: string
+  fields: string[]
+}
+
+export interface ReportTemplate {
+  tenant: ReportSection[]
+  site: ReportSection[]
+  device: ReportSection[]
+}
+
+export interface ReportRow {
+  id: number
+  subject_type: string
+  subject_id: number
+  subject_name: string
+  tenant_name: string
+  trigger: string
+  trigger_label: string
+  filename: string
+  created_at: string
+}
+
+export interface ReportSchedule {
+  id: number
+  subject_type: string
+  subject_id: number
+  cadence: string
+  hour: number
+  weekday: number | null
+  enabled: boolean
+  next_run_at: string
+  last_run_at: string | null
+  last_report_id: number | null
 }

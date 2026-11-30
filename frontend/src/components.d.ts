@@ -13,6 +13,7 @@ declare module 'vue' {
   export interface GlobalComponents {
     AdvicePanel: typeof import('./components/AdvicePanel.vue')['default']
     AicoBar: typeof import('./components/AicoBar.vue')['default']
+    DialogueLog: typeof import('./components/DialogueLog.vue')['default']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElCheckbox: typeof import('element-plus/es')['ElCheckbox']
     ElCheckboxGroup: typeof import('element-plus/es')['ElCheckboxGroup']
@@ -33,6 +34,7 @@ declare module 'vue' {
     GraphView: typeof import('./components/GraphView.vue')['default']
     ListColumn: typeof import('./components/ListColumn.vue')['default']
     RelatedPanel: typeof import('./components/RelatedPanel.vue')['default']
+    ReportDesk: typeof import('./components/ReportDesk.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SideRail: typeof import('./components/SideRail.vue')['default']

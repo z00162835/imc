@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ChatDotRound, Plus } from '@element-plus/icons-vue'
 import { onClickOutside, useEventListener } from '@vueuse/core'
-import { computed, nextTick, ref, watch } from 'vue'
-import { ApiError, type Turn } from '../api'
-import { shortTime, turnLocation, WORLD_LABEL } from '../labels'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { api, ApiError, type Turn } from '../api'
+import { waitSeconds } from '../aicoWait'
+import { filterSlashSkills, slashInsert, slashPrefix, type SlashSkill } from '../slashSkills'
+import { reportLocation, shortTime, turnLocation, WORLD_LABEL } from '../labels'
 import { router, viewedTurn } from '../router'
 import { useAico } from '../stores/aico'
 import { useWorkbench } from '../stores/workbench'
@@ -13,7 +15,15 @@ const aico = useAico()
 
 const text = ref('')
 const placeholder = ref('问 AICO')
+const skills = ref<SlashSkill[]>([])
+const menuHidden = ref(false)
+const active = ref(0)
 const input = ref<HTMLInputElement | null>(null)
+const pending = ref('')
+const composing = ref(false)
+const elapsed = ref(0)
+let enterEndsCompose = false
+let timer = 0
 const root = ref<HTMLElement | null>(null)
 const turnsBox = ref<HTMLElement | null>(null)
 // 接口按先后返回。面板里最新一轮放在标题下面（SPEC 第 9.4 节）。
@@ -26,26 +36,49 @@ const contextLabel = computed(() => {
 
 const ENTER_TITLE = '收起对话，进入这一轮回答下的页面：说明、高亮、相关信息和建议按这一轮给出，内容按当前事实重算'
 const viewing = computed(() => viewedTurn())
-// 当前主体最近一轮是澄清、且不是在按轮查看时，选项贴在这条回答下面（SPEC 第 9.9 节）。
-const latestClarify = computed(() => {
+// 当前主体最近一轮是澄清或拒答、且不是在按轮查看时，选项贴在这条回答下面（SPEC 第 9.9、9.10 节）。
+const latestChoice = computed(() => {
   if (viewing.value) return null
   const sid = wb.context.subjectId
   const mine = aico.turns.filter((t) => (sid == null ? t.subject_id == null : String(t.subject_id) === String(sid)))
   const last = mine[mine.length - 1]
-  return last && last.kind === 'clarify' ? last : null
+  return last && (last.kind === 'clarify' || last.kind === 'decline') ? last : null
 })
-const clarifying = computed(() => latestClarify.value != null)
-const choiceTexts = computed(() => (latestClarify.value?.candidates ?? []).map((c) => c.text))
+const choosing = computed(() => latestChoice.value != null)
+const matches = computed(() => filterSlashSkills(skills.value, text.value))
+const menuVisible = computed(() => slashPrefix(text.value) !== null && !menuHidden.value)
+
+watch(matches, () => {
+  active.value = 0
+})
+watch(text, (value, prev) => {
+  if (slashPrefix(value) !== slashPrefix(prev ?? '')) menuHidden.value = false
+})
+
+onMounted(() => {
+  api.slashSkills().then((rows) => {
+    skills.value = rows
+  }).catch(() => {
+    skills.value = []
+  })
+})
+
+function pickSkill(id: string) {
+  text.value = slashInsert(id)
+  nextTick(() => input.value?.focus())
+}
+const choiceTexts = computed(() => (latestChoice.value?.candidates ?? []).map((c) => c.text))
 
 function chooseOther() {
   text.value = ''
-  placeholder.value = '用自己的话说'
+  placeholder.value = latestChoice.value?.kind === 'decline' ? '问业务领域里的事' : '用自己的话说'
   aico.open = true
   nextTick(() => input.value?.focus())
 }
 
 const KIND_NOTE: Record<string, string> = {
   out_of_scope: '越界',
+  decline: '不在范围内',
   unrecognized: '没听懂',
   reset: '恢复默认',
 }
@@ -74,6 +107,9 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'd') {
     e.preventDefault()
     wake()
+  } else if (e.key === 'Escape' && menuVisible.value) {
+    menuHidden.value = true
+    e.preventDefault()
   } else if (e.key === 'Escape' && aico.open) {
     close()
   }
@@ -107,10 +143,32 @@ watch(
   { immediate: true },
 )
 
+const seconds = computed(() => waitSeconds(elapsed.value))
+
+watch(
+  () => aico.busy,
+  (busy) => {
+    window.clearInterval(timer)
+    elapsed.value = 0
+    if (!busy) return
+    const started = Date.now()
+    timer = window.setInterval(() => {
+      elapsed.value = Date.now() - started
+    }, 250)
+  },
+)
+onUnmounted(() => window.clearInterval(timer))
+
+function clearInput() {
+  text.value = ''
+  if (input.value) input.value.value = ''
+}
+
 async function submit(asked?: string) {
   const value = (asked ?? text.value).trim()
   if (!value || aico.busy) return
-  if (!asked) text.value = ''
+  if (!asked) clearInput()
+  pending.value = value
   placeholder.value = '问 AICO'
   aico.open = true
   try {
@@ -119,7 +177,51 @@ async function submit(asked?: string) {
   } catch (e) {
     if (!asked) text.value = value
     ElMessage.error(e instanceof ApiError ? e.message : '发送失败')
+  } finally {
+    pending.value = ''
   }
+}
+
+function onKey(event: KeyboardEvent) {
+  if (menuVisible.value && matches.value.length && !event.isComposing && !composing.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      active.value = (active.value + 1) % matches.value.length
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      active.value = (active.value + matches.value.length - 1) % matches.value.length
+      return
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      pickSkill(matches.value[active.value].id)
+      return
+    }
+  }
+  onEnter(event)
+}
+
+function onEnter(event: KeyboardEvent) {
+  if (event.key !== 'Enter') return
+  // 组字中的 Enter 只确认输入法。确认结束后再提交，避免这句话被写回输入框。
+  if (event.isComposing || composing.value || event.keyCode === 229) {
+    enterEndsCompose = true
+    return
+  }
+  enterEndsCompose = false
+  event.preventDefault()
+  submit()
+}
+
+function onCompositionEnd(event: CompositionEvent) {
+  composing.value = false
+  if (!enterEndsCompose) return
+  enterEndsCompose = false
+  const el = event.target as HTMLInputElement
+  text.value = el.value
+  nextTick(() => submit())
 }
 
 // 从回答进入它的事态页：收起浮层，进入那一轮的主体所在的页面，地址带轮号（SPEC 第 9.4 节）。
@@ -127,6 +229,11 @@ async function submit(asked?: string) {
 function view(t: Turn) {
   close()
   router.push(turnLocation(t))
+}
+
+function openReport(id: number) {
+  close()
+  router.push(reportLocation(id))
 }
 
 async function newConversation() {
@@ -152,13 +259,30 @@ async function pick(id: number) {
         aria-label="与 AICO 对话"
         :placeholder="placeholder"
         @focus="aico.open = true"
-        @keydown.enter.prevent="submit()"
+        @keydown="onKey"
+        @compositionstart="composing = true"
+        @compositionend="onCompositionEnd"
       />
       <span class="context muted" :title="contextLabel">{{ contextLabel }}</span>
-      <span v-if="!aico.open && aico.busy" class="muted live-now">正在{{ aico.steps.at(-1)?.label || '回答' }}</span>
+      <span v-if="aico.busy" class="muted live-now">正在{{ aico.steps.at(-1)?.label || '回答' }} · 已用 {{ seconds }} 秒</span>
       <kbd>Ctrl+D</kbd>
     </div>
-    <div v-if="!aico.open && clarifying && choiceTexts.length" class="peek" aria-label="建议问题">
+    <div v-if="menuVisible" class="slash" role="listbox" aria-label="技能">
+      <button
+        v-for="(skill, index) in matches"
+        :key="skill.id"
+        type="button"
+        role="option"
+        :aria-selected="index === active"
+        :class="{ on: index === active }"
+        @mousedown.prevent="pickSkill(skill.id)"
+      >
+        <span class="slash-id">/{{ skill.id }}</span>
+        <span class="muted">{{ skill.description }}</span>
+      </button>
+      <p v-if="!matches.length" class="muted slash-empty">没有这个技能</p>
+    </div>
+    <div v-if="!aico.open && choosing && choiceTexts.length" class="peek" aria-label="建议问题">
       <button v-for="q in choiceTexts" :key="q" type="button" class="chip" :disabled="aico.busy" @click="submit(q)">
         {{ q }}
       </button>
@@ -214,10 +338,12 @@ async function pick(id: number) {
           会回答，并把说明、高亮和建议换成和问题有关的内容；它不会更换主体，也不会改变任务和世界事实。
         </p>
         <div v-if="aico.busy" class="live" aria-live="polite">
+          <div v-if="pending" class="bubble said">{{ pending }}</div>
           <p v-for="(step, index) in aico.steps" :key="step.id + index" class="muted step" :class="{ current: index === aico.steps.length - 1 }">
             {{ index === aico.steps.length - 1 ? `正在${step.label}` : step.label }}
           </p>
           <p v-if="!aico.steps.length" class="muted step current">正在回答</p>
+          <p class="muted clock">已用 {{ seconds }} 秒</p>
         </div>
         <div v-for="t in shownTurns" :key="t.id" class="turn">
           <div class="who muted">
@@ -230,12 +356,17 @@ async function pick(id: number) {
             <summary>处理过程 · {{ t.steps.length }} 步</summary>
             <p v-for="(step, index) in t.steps" :key="step.id + index" class="muted">{{ step.label }}</p>
           </details>
-          <div class="bubble reply"><span class="who-name">AICO</span>{{ t.reply }}</div>
+          <div class="bubble reply">
+            <span class="who-name">AICO</span>{{ t.reply }}
+          </div>
+          <div v-if="t.report_id" class="enter">
+            <button type="button" class="enter-btn" @click="openReport(t.report_id)">查看报告 ›</button>
+          </div>
           <div v-if="t.principle" class="bubble reply concept">
             <span class="who-name">AICO</span>{{ t.principle }}
             <el-tag size="small" type="info" effect="plain">一般原理</el-tag>
           </div>
-          <div v-if="latestClarify && t.id === latestClarify.id" class="choices">
+          <div v-if="latestChoice && t.id === latestChoice.id" class="choices">
             <button
               v-for="c in t.candidates || []"
               :key="c.text"
@@ -262,7 +393,7 @@ async function pick(id: number) {
         </div>
       </div>
 
-      <div v-if="!clarifying && wb.context.suggestions.length" class="suggest" aria-label="建议问题">
+      <div v-if="!choosing && wb.context.suggestions.length" class="suggest" aria-label="建议问题">
         <span class="muted">可以问：</span>
         <button v-for="q in wb.context.suggestions" :key="q" type="button" class="chip" :disabled="aico.busy" @click="submit(q)">
           {{ q }}
@@ -325,6 +456,48 @@ async function pick(id: number) {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+
+.slash {
+  position: absolute;
+  z-index: 23;
+  left: 0;
+  right: 0;
+  top: 50px;
+  background: var(--imc-panel);
+  border: 1px solid var(--imc-line);
+  border-radius: var(--imc-radius);
+  box-shadow: 0 16px 40px rgba(28, 29, 31, 0.16);
+  padding: 6px;
+}
+
+.slash button {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 8px;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.slash button.on,
+.slash button:hover {
+  background: var(--imc-accent-soft);
+}
+
+.slash-id {
+  flex-shrink: 0;
+  font-weight: 650;
+  color: var(--imc-accent);
+}
+
+.slash-empty {
+  margin: 4px 8px;
 }
 
 .input {
@@ -409,11 +582,34 @@ kbd {
   margin-right: 6px;
   border-radius: 50%;
   background: var(--imc-accent);
+  animation: imc-pulse 1s ease-in-out infinite;
+}
+
+@keyframes imc-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.3;
+    transform: scale(0.65);
+  }
+}
+
+.clock,
+.live-now {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.clock {
+  margin: 4px 0 0;
 }
 
 .live-now {
-  font-size: 12px;
-  white-space: nowrap;
+  color: var(--imc-accent);
 }
 
 .trace {
@@ -497,6 +693,7 @@ kbd {
 
 .reply {
   background: var(--imc-accent-soft);
+  white-space: pre-wrap;
 }
 
 .who-name {

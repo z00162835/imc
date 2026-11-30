@@ -9,8 +9,9 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from .agents import aico
+from .agents import aico, analysis
 from .world.models import Base, Partner
+from .world.tools import Gateway
 
 DEFAULT_URL = f"sqlite:///{Path(__file__).resolve().parent.parent / 'data' / 'imc.db'}"
 
@@ -33,7 +34,9 @@ def init_world(engine: Engine, sessions: sessionmaker[Session]) -> None:
     with sessions() as session:
         if session.scalars(select(Partner)).first() is None:
             aico.build_world(session)
-            session.commit()
+        analysis.ensure_templates(session)
+        Gateway(session).run_due_reports(analysis.ID)
+        session.commit()
 
 
 def reset_world(engine: Engine, sessions: sessionmaker[Session]) -> None:

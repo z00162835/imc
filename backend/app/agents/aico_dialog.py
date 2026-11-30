@@ -22,9 +22,19 @@ from ..services.situation import SUBJECT_TYPE, Situations
 from ..world.models import Conversation, Turn, User
 from ..world.query import LEVEL_LABEL
 from ..world.tools import Gateway
-from . import aico, aico_llm, aico_lookup, aico_search, aico_skills, registry
+from . import aico, aico_llm, aico_lookup, aico_search, aico_skills, analysis, registry
 
 ALL_WORLDS = ("kanban", "risk", "value", "lead", "tenant", "site", "device", "agent")
+WORLD_NAME = {
+    "kanban": "工作台",
+    "risk": "风险",
+    "value": "价值",
+    "lead": "线索",
+    "tenant": "租户",
+    "site": "站点",
+    "device": "设备",
+    "agent": "Agent",
+}
 RESET_WORDS = ("恢复默认", "清除焦点")
 OUT_OF_SCOPE_WORDS = ("换成", "换一个", "新建", "删除", "关闭任务", "替我执行")
 CATEGORY_WORDS = {"安全": "security", "可用性": "availability", "版本": "version"}
@@ -213,11 +223,37 @@ def turn_json(sits: Situations, conv: Conversation, turn: Turn) -> dict[str, Any
         "sources": sources,
         "kind": turn.kind,
         "skill": composed.get("skill"),
+        "report_id": composed.get("report_id"),
         "candidates": composed.get("candidates") or [],
         "steps": composed.get("steps") or [],
         "via": _via(turn),
         "created_at": turn.created_at.isoformat(),
     }
+
+
+def journal(session: Session, user: User, q: str = "", world: str | None = None) -> list[dict[str, Any]]:
+    """当前用户跨世界的问答，新的在前。空对话不出现，也不改当前对话。"""
+    if world is not None and world not in ALL_WORLDS:
+        raise ApiError(422, "没有这个世界")
+    sits = Situations(session, user)
+    stmt = (
+        select(Turn, Conversation)
+        .join(Conversation, Turn.conversation_id == Conversation.id)
+        .where(Conversation.user_id == user.id)
+        .order_by(Turn.id.desc())
+    )
+    if world is not None:
+        stmt = stmt.where(Conversation.world == world)
+    needle = q.strip().casefold()
+    out = []
+    for turn, conv in session.execute(stmt).all():
+        item = turn_json(sits, conv, turn)
+        item["conversation_title"] = conv.title
+        hay = " ".join((item["text"], item["reply"], item["subject_title"], WORLD_NAME[conv.world])).casefold()
+        if needle and needle not in hay:
+            continue
+        out.append(item)
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -281,6 +317,8 @@ def _fresh_pairs(pairs: list[tuple[str, str]], asked: set[str]) -> list[tuple[st
 
 
 CLARIFY_PROMPT = "请选一句，或选其他后自己写。"
+DECLINE_HEAD = "这个问题不在我的业务领域里。我只回答当前网络中的租户、站点、设备，以及已经成立的风险和价值。"
+_DEIXIS = ("这个", "这事", "事儿", "咋", "这儿", "这里")
 _RANK_PROMPT = "你只从候选里选最接近用户那句话的一条。只输出 {\"text\":\"候选原文\"}。对不上就输出 {\"text\":\"\"}。不要改写。"
 
 
@@ -310,13 +348,23 @@ def fingerprint(view: dict[str, Any]) -> str:
     return hashlib.sha1(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
-def situation_for(session: Session, user: User, world: str, sid: Any, default: bool = False, turn_id: int | None = None) -> dict[str, Any]:
+def situation_for(
+    session: Session,
+    user: User,
+    world: str,
+    sid: Any,
+    default: bool = False,
+    turn_id: int | None = None,
+    report_type: str | None = None,
+    report_subject: int | None = None,
+) -> dict[str, Any]:
     """当前用户在该主体上的当前事态；焦点取自该世界的当前对话，按当前的世界事实重算。不调用模型。
 
     带 `turn_id` 时返回那一轮回答下的事态（按轮查看），算法相同，不改变当前焦点。
     """
     _check_world(world)
     sits = Situations(session, user)
+    sits.report_filter = (report_type, report_subject)
     subject = sits.load(world, sid)
     sit = sits.default(world, subject)
     if default:
@@ -347,6 +395,9 @@ def situation_for(session: Session, user: User, world: str, sid: Any, default: b
         sit["subject"] = dict(sit["subject"], summary=summary)
     sit["emphasis"] = view["emphasis"]
     sit["related"] = view["related"]
+    # 分析 Agent 的报告列表不随焦点换掉，和默认事态是同一组（第 9.11 节）
+    if world == "agent" and sit["subject"]["id"] == "analysis":
+        sit["related"] = [group for group in sit["related"] if group["group"] != "报告"] + [sits.report_group()]
     sit["advice"] = advice
     sit["focus"] = {
         "conversation_id": turn.conversation_id,
@@ -602,7 +653,8 @@ def _by_model(model: aico_llm.Model, sits: Situations, world: str, subject: Any,
     raw = aico_llm.understand(model, text, context)
     chosen = raw.get("skill")
     if isinstance(chosen, str) and chosen:
-        if chosen not in aico_skills.SKILLS:
+        skill = aico_skills.SKILLS.get(chosen)
+        if skill is None or skill.kind != "dialogue":
             return {"kind": "unclear"}
         return {"kind": "skill", "skill": chosen}
     return _accept(raw, sits, world, candidates)
@@ -848,7 +900,7 @@ def _skill_loop(model: aico_llm.Model, sits: Situations, world: str, subject: An
 
     第三个值表示预算已经用尽：用尽后不再为澄清候选排序。
     """
-    step = aico_llm.AICO.step(skill_id)
+    step = aico_skills.step(skill_id)
     allowed = {tool.name for tool in step.tools}
     observations: list[str] = []
     trace: list[dict[str, Any]] = []
@@ -859,6 +911,10 @@ def _skill_loop(model: aico_llm.Model, sits: Situations, world: str, subject: An
     if progress is not None:
         progress(f"skill-{skill_id}")
     for _ in range(13):
+        # 次数和墙钟在下一次调用之前看。外网次数等模型真的要求再搜时再看，好让它把类型说出来。
+        if tool_calls >= 12 or aico_search.now() - start >= 45:
+            exhausted = True
+            break
         raw = model.complete(
             step.system,
             json.dumps(
@@ -869,7 +925,7 @@ def _skill_loop(model: aico_llm.Model, sits: Situations, world: str, subject: An
         tool = raw.get("tool") if isinstance(raw, dict) else None
         if tool not in allowed:
             return _accept(raw if isinstance(raw, dict) else {}, sits, world, candidates), trace, len(trace) >= 12
-        if web_calls >= 8 or tool_calls >= 12 or aico_search.now() - start >= 45:
+        if web_calls >= 8:
             exhausted = True
             break
         tool_calls += 1
@@ -993,6 +1049,78 @@ def _clarify_reply(pairs: list[tuple[str, str]], rest: int) -> str:
     return f"{CLARIFY_PROMPT}{more}"
 
 
+def _belongs(text: str, candidates: list, subject_name: str) -> bool:
+    """这句话还指着当前页面上的业务，对不上时澄清；否则拒答（SPEC 第 9.9、9.10 节）。"""
+    if aico_skills.model_phrase(text) or _has(text, "模型", "算式", "公式", "算法"):
+        return True
+    if _has(text, *_DEIXIS):
+        return True
+    names = [name for group, _ in candidates for name in group]
+    if subject_name and subject_name in text:
+        return True
+    if any(name and name in text for name in names):
+        return True
+    if any(alias in text for term in glossary.TERMS for alias in (term.name, *term.aliases)):
+        return True
+    if not _has(text, "看", "打开", "哪个"):
+        return False
+    leftover = text
+    for token in ("看一下", "打开", "哪个", "看", "只", "的", "一下", "请", "帮我", subject_name, *names):
+        if token:
+            leftover = leftover.replace(token, "")
+    return re.search(r"[\u4e00-\u9fff]{2,}", leftover) is None
+
+
+def _report_loop(model: aico_llm.Model, session: Session, sits: Situations, subject_type: str, subject_id: int, text: str, progress: "_Progress | None") -> tuple[str | None, list[dict[str, Any]]]:
+    """按模板写报告。检查不过或调用失败时返回空正文，调用方改用模板上的值。"""
+    step = aico_skills.step("report")
+    materials = analysis.fact_sheet(session, subject_type, subject_id)
+    names = _known_names(sits)
+    observations: list[str] = []
+    trace: list[dict[str, Any]] = []
+    tool_calls = 0
+    start = aico_search.now()
+    for _ in range(13):
+        if tool_calls >= 12 or aico_search.now() - start >= 45:
+            break
+        try:
+            raw = model.complete(step.system, json.dumps({"text": text, "observations": observations}, ensure_ascii=False))
+        except aico_llm.LlmError:
+            return None, trace
+        if not isinstance(raw, dict):
+            return None, trace
+        if raw.get("tool") == "template":
+            tool_calls += 1
+            if progress is not None:
+                progress("tool-template")
+            observations.append(materials)
+            trace.append({"agent": "analysis", "tool": "template", "ok": True, "summary": "读取报告模板"})
+            continue
+        if raw.get("tool"):
+            return None, trace
+        body = raw.get("body")
+        body = body.strip() if isinstance(body, str) else ""
+        if not body or len(body) > 4000 or not grounded(body, materials, text, names):
+            return None, trace
+        return body, trace
+    return None, trace
+
+
+def _is_report(text: str) -> bool:
+    """要生成或查看报告，并且不是评估模型、命令或下发。"""
+    if "报告" not in text or aico_skills.model_phrase(text):
+        return False
+    return "命令" not in text and "下发" not in text
+
+
+def _decline_reply(world: str, title: str) -> str:
+    if world == "kanban":
+        where = "当前页面是工作台。"
+    else:
+        where = f"当前页面是{WORLD_NAME[world]}「{title}」。"
+    return f"{DECLINE_HEAD}\n{where}可以改问："
+
+
 _CONCEPT_PROMPT = """你是 IMC 的 AICO。世界句里的数字和对象名是事实。概念句只说明这类对象一般是什么，不要写入世界句和问题里没有的数字、设备名、站点名，也不要粘贴摘录原文。
 需要外网时只输出 {"tool":"web","query":"搜索词"}。搜索词不要包含口令、凭证和地址。
 需要再查世界时只输出 {"tool":"find","name":"对象名"} 或 {"tool":"describe","name":"对象名"}。
@@ -1025,6 +1153,8 @@ def _concept_loop(
     start = aico_search.now()
     concept = ""
     for _ in range(13):
+        if tool_calls >= 12 or aico_search.now() - start >= 45:
+            break
         raw = model.complete(
             system or _CONCEPT_PROMPT,
             json.dumps({"question": text, "world": reply, "observations": observations}, ensure_ascii=False),
@@ -1034,7 +1164,7 @@ def _concept_loop(
             value = raw.get("concept") if isinstance(raw, dict) else ""
             concept = value.strip() if isinstance(value, str) else ""
             break
-        if web_calls >= web_limit or tool_calls >= 12 or aico_search.now() - start >= 45:
+        if web_calls >= web_limit:
             break
         tool_calls += 1
         if progress is not None:
@@ -1086,7 +1216,8 @@ def _finish_lookup(
         focus = {"intent": "what", "params": {}, "scope": scope, "focus_scope": scope}
         view = sits.focus_view(world, subject, focus)
         reply = view["reply"]
-        concept, sources = _concept_loop(model, sits, text, reply, progress=progress) if concept_on and model is not None and opened.get("topic") else ("", [])
+        concept_ok = concept_on and aico_skills.SKILLS["lookup"].concept and model is not None and opened.get("topic")
+        concept, sources = _concept_loop(model, sits, text, reply, progress=progress) if concept_ok else ("", [])
         conv = current(session, user, world) or create(session, user, world)
         composed = dict(via, skill="lookup", compose="llm" if concept else "template", fingerprint=fingerprint(view), concept=concept, sources=sources)
         _attach(composed, progress)
@@ -1098,7 +1229,8 @@ def _finish_lookup(
             "navigate": {"world": world, "id": subject.id, "conversation_id": conv.id},
         }
     reply = opened["reply"]
-    concept, sources = _concept_loop(model, sits, text, reply, progress=progress) if concept_on and model is not None and opened.get("topic") else ("", [])
+    concept_ok = concept_on and aico_skills.SKILLS["lookup"].concept and model is not None and opened.get("topic")
+    concept, sources = _concept_loop(model, sits, text, reply, progress=progress) if concept_ok else ("", [])
     conv = current(session, user, origin) or create(session, user, origin)
     composed = dict(via, skill="lookup", compose="llm" if concept else "template", concept=concept, sources=sources)
     _attach(composed, progress)
@@ -1124,6 +1256,8 @@ _STEP_LABEL = {
     "skill-term": "查术语",
     "skill-lookup": "查找对象",
     "skill-kanban": "看任务板",
+    "skill-report": "按模板写报告",
+    "tool-template": "读取报告模板",
     "tool-look": "读取页面上的事实",
     "tool-web": "搜索",
     "tool-glossary": "查术语表",
@@ -1135,6 +1269,8 @@ _STEP_LABEL = {
     "principle": "补充一般原理",
     "concept": "整理外部说明",
     "rank": "排列候选问题",
+    "decline": "不在回答范围内",
+    "report": "生成报告",
     "answer": "根据当前事实写回答",
 }
 
@@ -1156,7 +1292,7 @@ class _Progress:
 def _attach(composed: dict[str, Any], progress: _Progress | None) -> None:
     if progress is None:
         return
-    if not any(item["id"] in ("compose", "principle", "concept", "answer") for item in progress.steps):
+    if not any(item["id"] in ("compose", "principle", "concept", "answer", "decline", "report") for item in progress.steps):
         progress("answer")
     composed["steps"] = list(progress.steps)
 
@@ -1184,23 +1320,24 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     candidates = _candidates(sits, world, subject)
     progress = _Progress(on_step)
 
-    # ① 理解。重置和越界由规则定死。配置了模型时先路由：rule 只用规则，loop 先规则再循环。
+    # ① 理解。配置了模型时，每一句都先路由。选 rule 后重置和越界仍由规则定死；选 loop 时先规则再循环。
+    # 句首 /技能id 调用内置技能时不路由。
     model = aico_llm.get()
-    rules = _by_rules(world, text, candidates)
     trace: list[dict[str, Any]] = []
     chosen_skill = None
     exhausted = False
     locked_rule = False
     run_model_loop = False
     route = None
-    gate = rules["kind"] in ("reset", "out_of_scope")
-    if model is not None and not gate:
+    invoked = aico_skills.builtin_invocation(text)
+    if invoked != "report" and model is not None:
         progress("route")
         try:
             routed = model.complete(aico_llm.ROUTE_PROMPT, json.dumps({"text": text}, ensure_ascii=False))
             route = "loop" if isinstance(routed, dict) and routed.get("route") == "loop" else "rule"
         except aico_llm.LlmError:
             route = "rule"
+    rules = _by_rules(world, text, candidates)
     progress("rules")
     via = {"understand": "rule", "compose": "template"}
     if route == "loop":
@@ -1224,17 +1361,22 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
         u = _model_binding(world)
         direct_model = True
         chosen_skill = "model"
-    elif not locked_rule and u.get("kind") == "skill" and model is not None:
-        chosen_skill = u["skill"]
-        looped, trace, exhausted = _skill_loop(model, sits, world, subject, text, u["skill"], candidates, progress)
-        u = looped if looped.get("kind") == "ask" else {"kind": "unclear"}
-    if u["kind"] == "unclear":
+    report_pending = invoked == "report" or _is_report(text)
+    if not report_pending and not locked_rule and (u["kind"] == "unclear" or u.get("kind") == "skill"):
+        # 名字检索先于技能的工具循环。对不上、又不靠当前业务，就拒答，不再 find。
         opened = aico_lookup.resolve(sits, text)
         if opened is not None:
             return _finish_lookup(
                 session, user, sits, model, world, subject_type, sid, text, via, opened,
                 concept_on=run_model_loop, progress=progress,
             )
+        title = "工作台" if subject is None else sits.subject_title(subject_type, sid)
+        if _belongs(text, candidates, title) and u.get("kind") == "skill" and model is not None:
+            chosen_skill = u["skill"]
+            looped, trace, exhausted = _skill_loop(model, sits, world, subject, text, u["skill"], candidates, progress)
+            u = looped if looped.get("kind") == "ask" else {"kind": "unclear"}
+        else:
+            u = {"kind": "unclear"}
 
     # ② 取材：按问题类型和指代范围，由后端从当前事实拼出回答、说明、焦点和解释
     new_focus, view = None, None
@@ -1252,6 +1394,89 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
         clarify = pairs
         return "clarify", _clarify_reply(pairs, rest)
 
+    def _offer_decline() -> tuple[str, str]:
+        nonlocal clarify
+        subject_type_now = "kanban" if world == "kanban" else SUBJECT_TYPE[world]
+        sid_now = None if subject is None else subject.id
+        asked_now: set[str] = set() if world == "kanban" else _asked(session, user, world, subject_type_now, sid_now)
+        state = KANBAN_SUGGESTIONS if world == "kanban" else sits.suggestions(world, subject)
+        clarify = _fresh_pairs(state, asked_now)
+        progress("decline")
+        title = "工作台" if world == "kanban" else sits.subject_title(subject_type_now, sid_now)
+        return "decline", _decline_reply(world, title)
+
+    def _pack(dest_world: str, dest_type: str, dest_sid: Any, reply: str, kind: str, composed: dict, navigate: dict | None):
+        _attach(composed, progress)
+        conv = current(session, user, dest_world) or create(session, user, dest_world)
+        turn = _write(session, conv, dest_type, dest_sid, text, reply, kind, None, composed)
+        out = {"conversation": conversation_json(session, conv), "turn": turn_json(sits, conv, turn), "navigate": navigate}
+        if navigate is not None:
+            query = navigate.get("query") or {}
+            raw_subject = query.get("report_subject")
+            out["navigate"] = dict(navigate, conversation_id=conv.id)
+            out["situation"] = situation_for(
+                session,
+                user,
+                dest_world,
+                dest_sid,
+                report_type=query.get("report_type") or None,
+                report_subject=int(raw_subject) if raw_subject else None,
+            )
+        elif dest_world == "kanban":
+            board = kanban_for(session, user)
+            out["emphasis"] = board["emphasis"]
+            out["suggestions"] = board["suggestions"]
+        else:
+            out["situation"] = situation_for(session, user, dest_world, dest_sid)
+        return out
+
+    if report_pending:
+        if "定时" in text:
+            return _pack(world, subject_type, sid, "定时生成在分析 Agent 上设置。", "answer", dict(via, compose="template"), None)
+        picked = analysis.resolve_subject(sits, text, world, subject)
+        if any(word in text for word in ("历史", "以前", "已生成")):
+            if picked["mode"] == "decline":
+                kind, reply = _offer_decline()
+                return _pack(world, subject_type, sid, reply, kind, dict(via, compose="template", candidates=[{"text": item, "intent": intent} for item, intent in clarify]), None)
+            query: dict[str, str] = {}
+            if picked["mode"] == "one":
+                query = {"report_type": picked["type"], "report_subject": str(picked["id"])}
+            rows = analysis.list_reports(session, query.get("report_type"), int(query["report_subject"]) if query.get("report_subject") else None)
+            reply = "分析 Agent 还没有为它生成过报告。" if not rows else "已打开分析 Agent 里为它生成的报告。"
+            navigate = {"world": "agent", "id": "analysis", "query": query}
+            conv_world = "agent"
+            return _pack(conv_world, "agent", "analysis", reply, "answer", dict(via, compose="template"), navigate)
+        if picked["mode"] == "decline":
+            kind, reply = _offer_decline()
+            return _pack(world, subject_type, sid, reply, kind, dict(via, compose="template", candidates=[{"text": item, "intent": intent} for item, intent in clarify]), None)
+        if picked["mode"] != "one":
+            options = picked.get("options") or [( "tenant", t.id, t.name) for t in sits.scope.world.tenants()]
+            pairs = [(f"生成 {name} 的报告", "report") for _, _, name in options[:4]]
+            clarify = pairs
+            return _pack(world, subject_type, sid, "报告覆盖租户、站点和设备。", "clarify", dict(via, skill="report", compose="template", candidates=[{"text": item, "intent": intent} for item, intent in pairs]), None)
+        progress("tool-template")
+        analysis.fact_sheet(session, picked["type"], picked["id"])
+        read_trace = [{"agent": "analysis", "tool": "reports.template", "ok": True, "summary": f"读取{picked['name']}的报告模板"}]
+        body = None
+        loop_trace: list[dict[str, Any]] = []
+        if model is not None:
+            progress("skill-report")
+            body, loop_trace = _report_loop(model, session, sits, picked["type"], picked["id"], text, progress)
+        progress("report")
+        report = Gateway(session).compose_report(analysis.ID, picked["type"], picked["id"], "dialogue", body)
+        when = analysis.now().strftime("%Y-%m-%d %H:%M")
+        reply = f"已由分析 Agent 生成报告。{picked['name']}，{when}。可以下载。已列入分析 Agent 的报告列表。"
+        composed = dict(
+            via,
+            skill="report",
+            compose="llm" if body else "template",
+            report_id=report.id,
+            tool_trace=read_trace + loop_trace + [{"agent": "analysis", "tool": "reports.compose", "ok": True, "summary": f"生成{picked['name']}的报告"}],
+        )
+        same = world == picked["type"] and sid == picked["id"]
+        navigate = None if same else {"world": picked["type"], "id": picked["id"]}
+        return _pack(picked["type"] if not same else world, picked["type"], picked["id"], reply, "answer", composed, navigate)
+
     if u["kind"] == "reset":
         kind, reply = "reset", RESET_REPLY
     elif u["kind"] == "out_of_scope":
@@ -1259,7 +1484,8 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     elif u.get("intent") == "model_note":
         kind, reply = "answer", _model_glossary(text)
     elif u["kind"] == "unclear":
-        kind, reply = _offer_clarify()
+        title = "工作台" if subject is None else sits.subject_title(subject_type, sid)
+        kind, reply = _offer_clarify() if _belongs(text, candidates, title) else _offer_decline()
     elif world == "kanban":
         kind, new_focus, reply = _kanban_turn(sits, u, focus)
     else:
@@ -1285,7 +1511,7 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
             pass
     if kind != "clarify" and skill:
         composed["skill"] = skill
-    if kind == "clarify" and clarify is not None:
+    if kind in ("clarify", "decline") and clarify is not None:
         composed["candidates"] = [{"text": item, "intent": intent} for item, intent in clarify]
         composed["compose"] = "template"
         if chosen_skill:
@@ -1300,14 +1526,14 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
             if written:
                 composed.update(written, compose="llm")
                 reply = written["reply"]
-    if run_model_loop and skill == "model" and model is not None:
+    if run_model_loop and skill and aico_skills.SKILLS[skill].concept and model is not None:
         concept, sources = _concept_loop(
             model,
             sits,
             text,
             reply,
-            system=aico_llm.AICO.step("model").system,
-            allowed=("web", "glossary", "definition", "formula"),
+            system=aico_skills.SKILLS[skill].prompt,
+            allowed=tuple(aico_skills.SKILLS[skill].tools),
             tool_calls=0,
             world=world,
             subject=subject,
@@ -1324,7 +1550,7 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     turn = _write(session, conv, subject_type, sid, text, reply, kind, new_focus if kind == "focus" else None, composed)
     out = {"conversation": conversation_json(session, conv), "turn": turn_json(sits, conv, turn), "navigate": None}
     # 这一轮没有改变焦点（越界、没听懂）时，返回的仍是调用前在看的事态
-    keep = turn_id if kind in ("out_of_scope", "unrecognized", "clarify") else None
+    keep = turn_id if kind in ("out_of_scope", "decline", "unrecognized", "clarify") else None
     if world == "kanban":
         board = kanban_for(session, user, keep)
         out["emphasis"] = board["emphasis"]

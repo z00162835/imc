@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, type Link, type Situation, type World } from '../api'
 import { linkPath, WORLD_PATH } from '../labels'
@@ -7,6 +7,7 @@ import { leaveTurn, viewedTurn } from '../router'
 import { useAico } from '../stores/aico'
 import { useWorkbench } from '../stores/workbench'
 import AdvicePanel from './AdvicePanel.vue'
+import DialogueLog from './DialogueLog.vue'
 import FocusStrip from './FocusStrip.vue'
 import ListColumn, { type Row } from './ListColumn.vue'
 import RelatedPanel from './RelatedPanel.vue'
@@ -48,8 +49,10 @@ async function load() {
   const lead = id ? /^lead-(\d+)$/.exec(id) : null
   const world: World = lead ? 'lead' : props.world
   const turn = viewedTurn()
+  const reportType = typeof route.query.report_type === 'string' ? route.query.report_type : ''
+  const reportSubject = typeof route.query.report_subject === 'string' ? route.query.report_subject : ''
   const pending = id
-    ? api.situation(world, lead ? lead[1] : id, turn).then(
+    ? api.situation(world, lead ? lead[1] : id, turn, { type: reportType, subject: reportSubject }).then(
         (sit) => ({ ok: true as const, sit }),
         (error: unknown) => ({ ok: false as const, error }),
       )
@@ -89,12 +92,40 @@ async function load() {
   }
 }
 
-watch(() => [props.world, route.params.taskId, route.params.id, route.query.turn, wb.tick, wb.userId], load, {
-  immediate: true,
-})
+watch(
+  () => [
+    props.world,
+    route.params.taskId,
+    route.params.id,
+    route.query.turn,
+    route.query.report_type,
+    route.query.report_subject,
+    wb.tick,
+    wb.userId,
+  ],
+  load,
+  { immediate: true },
+)
+
+const logOpen = computed(() => props.world === 'agent' && routeId() === 'aico' && route.query.log === '1')
 
 function select(id: number | string) {
-  router.push({ path: `${WORLD_PATH[props.world]}/${id}`, query: route.query })
+  const query: Record<string, string | string[]> = {}
+  for (const [key, value] of Object.entries(route.query)) {
+    if (value !== undefined && value !== null) query[key] = value as string | string[]
+  }
+  if (props.world === 'agent' && String(id) !== 'aico') {
+    delete query.log
+    delete query.q
+    delete query.log_world
+    delete query.pick
+  }
+  if (String(id) !== 'analysis') {
+    delete query.report
+    delete query.report_type
+    delete query.report_subject
+  }
+  router.push({ path: `${WORLD_PATH[props.world]}/${id}`, query })
 }
 
 /** 操作之后：刷新；操作产生了新的主体（线索转化成任务）时跳过去 */
@@ -108,7 +139,8 @@ function changed(to?: Link) {
   <div class="pane">
     <ListColumn :world="world" :rows="rows" :selected="routeId()" @select="select" />
 
-    <template v-if="situation">
+    <DialogueLog v-if="logOpen" class="log-pane" />
+    <template v-else-if="situation">
       <section class="main">
         <FocusStrip
           v-if="situation.focus"
@@ -118,6 +150,7 @@ function changed(to?: Link) {
         />
         <SubjectPanel :situation="situation" />
         <RelatedPanel :situation="situation" />
+        <slot name="extra" :situation="situation" />
       </section>
       <AdvicePanel :situation="situation" @changed="changed" />
     </template>
@@ -132,6 +165,12 @@ function changed(to?: Link) {
   gap: 12px;
   height: 100%;
   min-height: 0;
+}
+
+.log-pane {
+  grid-column: 2 / span 2;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .main {

@@ -133,10 +133,6 @@ def test_ac30_missing_capability_does_not_jump(api):
     assert "JOY-SZ-CORE" in out["turn"]["reply"]
     assert "不能" in out["turn"]["reply"]
     assert "show " not in out["turn"]["reply"] and "ssh" not in out["turn"]["reply"].lower()
-    report = api.say("kanban", None, "给 Joy公司 出一份报告")
-    assert report["navigate"] is None
-    assert "报告" in report["turn"]["reply"] and "不能" in report["turn"]["reply"]
-    assert ".pdf" not in report["turn"]["reply"]
     assert _facts(api) == before
 
 

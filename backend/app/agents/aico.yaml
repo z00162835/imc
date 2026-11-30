@@ -1,7 +1,6 @@
-# AICO 对话 Agent 的配置（SPEC 第 9.6 节）。
-# 循环、系统提示词和发给模型的工具都写在这里。aico_llm 只按这份配置组请求。
-# 选技能的理解步不带工具。进入某个技能后，只带该技能的工具。措辞步没有工具。
-# 这些工具只读。注册表里的 world.apply_action、tasks.push 不写在这里。
+# AICO 对话循环（SPEC 第 9.6、9.11 节）。
+# 这里只留路由、理解、措辞和一般原理。技能的提示词和工具在 skills/*.yaml。
+# 这些步骤不带写世界的工具。
 id: aico
 completion:
   max_tokens: 1024
@@ -38,79 +37,6 @@ steps:
       - 「主备切换有什么影响」这类是在问影响，不是要求切换，不算 out_of_scope。
       - 拿不准时用 unclear，不要猜。
       - 若要先进入一个技能，只输出 {"skill":"<id>"}，id 必须来自输入里的 skills。
-  - id: task
-    tools:
-      - name: look
-        description: 读取当前主体的标题、说明和页面上已有的事实。只读。
-        parameters:
-          type: object
-          properties: {}
-    system: |-
-      你是 IMC 的 AICO。这一轮只允许 look。要看当前主体时只输出 {"tool":"look"}。
-      能归类时只输出 {"kind":"ask","intent":"问题类型","objects":[]}。intent 必须是输入里已有的类型。不要编造数字。
-  - id: model
-    tools:
-      - name: glossary
-        description: 读取术语表里的一条解释。只读。
-        parameters:
-          type: object
-          properties:
-            name:
-              type: string
-          required: [name]
-      - name: definition
-        description: 读取当前主体所用定义的说明、依据和建议。只读，不含动作参数。
-        parameters:
-          type: object
-          properties: {}
-      - name: formula
-        description: 读取当前主体已经存下的算式。只读。
-        parameters:
-          type: object
-          properties: {}
-      - name: web
-        description: 搜索外网，只补充这类模型一般是什么。query 不要包含口令、凭证和地址。
-        parameters:
-          type: object
-          properties:
-            query:
-              type: string
-          required: [query]
-    system: |-
-      你是 IMC 的 AICO。世界句里的数字和分级已经由后端写好。你只补充这类模型一般是什么。
-      需要术语、定义、算式或外网时，只输出 {"tool":"glossary","name":"术语"}、{"tool":"definition"}、{"tool":"formula"} 或 {"tool":"web","query":"搜索词"}。
-      搜索词不要包含口令、凭证和地址。可以下结论时只输出 {"concept":"一句话"}。不要写入世界句和问题里没有的数字。
-  - id: lookup
-    tools:
-      - name: find
-        description: 按名字或别名在语义世界里查找设备、站点或租户。只读。
-        parameters:
-          type: object
-          properties:
-            name:
-              type: string
-          required: [name]
-      - name: describe
-        description: 读取一个已经找到的对象在页面上已有的字段。只读。
-        parameters:
-          type: object
-          properties:
-            name:
-              type: string
-          required: [name]
-      - name: web
-        description: 搜索外网，只补充概念解释。query 不要包含口令、凭证和地址。
-        parameters:
-          type: object
-          properties:
-            query:
-              type: string
-          required: [query]
-    system: |-
-      你是 IMC 的 AICO。世界句里的数字和对象名是事实。概念句只说明这类对象一般是什么。
-      需要外网时只输出 {"tool":"web","query":"搜索词"}。搜索词不要包含口令、凭证和地址。
-      需要再查世界时只输出 {"tool":"find","name":"对象名"} 或 {"tool":"describe","name":"对象名"}。
-      可以下结论时只输出 {"concept":"一句话"}。
   - id: compose
     tools: []
     system: |-

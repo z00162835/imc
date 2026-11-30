@@ -541,7 +541,7 @@ class Situations:
     def cluster_edges(self) -> list[tuple[str, str, str]]:
         """集群图的边，从注册表里各成员声明的工具推出。节点 id：成员是 `agent:<id>`，另有 `world` 和 `user`。"""
         agents = registry.all_agents()
-        business = [a for a in agents if a.layer == "business"]
+        business = [a for a in agents if a.id in ("risk", "value")]
         builders = [a for a in agents if "world.build" in a.tools]
         edges: list[tuple[str, str, str]] = []
         for a in builders:
@@ -556,6 +556,9 @@ class Situations:
                     edges.append((f"agent:{a.id}", f"agent:{b.id}", "发现"))
         for b in business:
             edges.append((f"agent:{b.id}", "agent:aico", "事态"))
+        if any(a.id == "analysis" for a in agents):
+            edges.append(("agent:analysis", "world", "报告"))
+            edges.append(("agent:aico", "agent:analysis", "报告"))
         edges.append(("agent:aico", "user", "推送与对话"))
         edges.append(("user", "agent:aico", "审核"))
         for a in agents:
@@ -1002,6 +1005,25 @@ class Situations:
             return list(definitions.DEFINITIONS)
         return definitions.found_by(a.id)
 
+    def report_group(self) -> dict[str, Any]:
+        """分析 Agent 已生成的报告，新的在前。主体不在时名字写成（已不存在）。"""
+        from ..agents import analysis
+
+        kind, subject_id = getattr(self, "report_filter", (None, None))
+        items = []
+        for report in analysis.list_reports(self.s, kind, subject_id):
+            row = analysis.report_row(self.s, report)
+            items.append(
+                {
+                    "id": f"report:{report.id}",
+                    "label": f"{analysis.SUBJECT_LABEL[report.subject_type]} · {row['subject_name']}",
+                    "detail": f"{row['tenant_name']} · {row['trigger_label']}",
+                    "link": None,
+                    "report_id": report.id,
+                }
+            )
+        return {"group": "报告", "items": items}
+
     def agent_neighbors(self, a: AgentSpec) -> tuple[list[AgentSpec], list[str], list[str]]:
         """与它相连的成员、节点 id 和边 id。"""
         me = f"agent:{a.id}"
@@ -1045,7 +1067,8 @@ class Situations:
                 {"group": "任务", "items": [self.task_item(t) for t in tasks]},
                 {"group": "事件", "items": [self.event_item(e) for e in events]},
                 {"group": "协作成员", "items": [self.agent_item(m) for m in members]},
-            ],
+            ]
+            + ([self.report_group()] if a.id == "analysis" else []),
             "advice": {
                 "summary": summary,
                 "explanation": f"它这么做是因为它的职责是：{a.description}。它只能用登记的工具：{'、'.join(a.tools)}。",

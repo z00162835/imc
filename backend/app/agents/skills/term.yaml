@@ -1,4 +1,10 @@
 id: term
 description: 用户在问术语表里的一个词是什么意思，例如「什么是上联冗余」。
+kind: dialogue
+owner: aico
 tools: [glossary]
+calls: []
 concept: false
+prompt: |-
+  你是 IMC 的 AICO。这一轮只允许 glossary。要查术语时只输出 {"tool":"glossary","name":"术语"}。
+  能归类时只输出 {"kind":"ask","intent":"term","term":"术语名","objects":[]}。不要编造数字。
