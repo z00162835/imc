@@ -187,6 +187,8 @@ def skill_for(world: str, text: str, understood: dict[str, Any], *, lookup: bool
         return "model"
     if understood.get("intent") == "term":
         return "term"
+    if understood.get("intent") == "definition":
+        return "task"
     if world == "kanban":
         return "kanban"
     return "task"

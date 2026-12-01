@@ -46,6 +46,7 @@ class Definition:
     propose: Callable[[World, int], dict[str, Any]] | None = None  # 对一个成员对象的动作
     opportunity: str | None = None  # 价值定义的机会类型，用来查伙伴的导向档案
     score: Callable[[World, list[int], str], dict[str, int]] | None = None  # 价值定义：客户价值、紧迫度、可行性
+    aliases: tuple[str, ...] = ()  # 日常叫法。不单用「密码」或「口令」
 
     @property
     def treatment_label(self) -> str:
@@ -145,6 +146,7 @@ DEFINITIONS: list[Definition] = [
         name="使用出厂默认口令",
         found_by="security",
         observation="default_credential",
+        aliases=("默认密码", "默认口令", "出厂口令", "出厂密码"),
         description="设备的管理账号仍是出厂默认口令。",
         goal_point="重置 {主体} 仍在使用默认口令的设备的管理口令",
         goal_pattern="重置 {主体} 各站点仍在使用默认口令的设备的管理口令",
@@ -225,3 +227,15 @@ def for_flow(flow: str) -> list[Definition]:
 
 def found_by(agent_id: str) -> list[Definition]:
     return [d for d in DEFINITIONS if d.found_by == agent_id]
+
+
+def find_mentioned(text: str) -> Definition | None:
+    """句子里点到的定义。名字和别名长的优先，避免短词误中。"""
+    lowered = text.lower().replace(" ", "")
+    best: tuple[int, Definition] | None = None
+    for definition in DEFINITIONS:
+        for label in (definition.name, *definition.aliases):
+            token = label.lower().replace(" ", "")
+            if len(token) >= 2 and token in lowered and (best is None or len(token) > best[0]):
+                best = (len(token), definition)
+    return best[1] if best else None

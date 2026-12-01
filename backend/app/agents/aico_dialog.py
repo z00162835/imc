@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..definitions import get as definition_get, glossary
+from ..definitions import find_mentioned, get as definition_get, glossary
 from ..services import kanban as kanban_service
 from ..services.access import ApiError
 from ..services.situation import SUBJECT_TYPE, Situations
@@ -821,6 +821,40 @@ def _compose(model: aico_llm.Model, sits: Situations, sit: dict[str, Any], view:
     return out
 
 
+def _definition_reply(sits: Situations, definition) -> str:
+    """用定义里已有的话，加上当前能数出来的台数和未完成任务。"""
+    devices = sits.scope.devices()
+    observed = None
+    if definition.observation == "default_credential":
+        observed = sum(1 for device in devices if device.default_credential)
+    elif definition.observation == "mgmt_public_access":
+        observed = sum(1 for device in devices if device.mgmt_public_access)
+    elif definition.observation == "firmware_below_baseline":
+        observed = sum(1 for device in devices if sits.scope.world.below_baseline(device))
+    open_tasks = sum(1 for task in sits.scope.tasks() if task.definition_id == definition.id and task.status != "done")
+    consequence = definition.consequence or ""
+    counts = f"当前有 {open_tasks} 条未完成任务。"
+    if observed is not None:
+        counts = f"当前有 {observed} 台设备仍是这种情况，{open_tasks} 条未完成任务。"
+    return f"{definition.name}。{definition.basis}{consequence}{definition.treatment}{counts}"
+
+
+def _principle_text(model: aico_llm.Model, sits: Situations, text: str, reply: str) -> str:
+    """一般原理只对照世界句和问题。出错、为空或检查不过就丢掉。"""
+    try:
+        raw = model.complete(
+            aico_llm.PRINCIPLE_PROMPT,
+            json.dumps({"question": text, "reply": reply, "materials": reply}, ensure_ascii=False),
+        )
+    except aico_llm.LlmError:
+        return ""
+    value = raw.get("principle") if isinstance(raw, dict) else ""
+    value = value.strip() if isinstance(value, str) else ""
+    if not value or len(value) > 400 or not grounded(value, reply, text, _known_names(sits)):
+        return ""
+    return value
+
+
 def _principle(model: aico_llm.Model, sits: Situations, world: str, subject: Any, view: dict[str, Any], text: str, reply: str) -> str:
     """默认技能补一段一般原理。出错、为空或检查不过就丢掉，世界句保留。"""
     materials = _materials(sits.default(world, subject), view)
@@ -1340,7 +1374,11 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     rules = _by_rules(world, text, candidates)
     progress("rules")
     via = {"understand": "rule", "compose": "template"}
-    if route == "loop":
+    mentioned = find_mentioned(text) if rules["kind"] == "unclear" else None
+    if mentioned is not None:
+        # 规则没有类型时，定义检索先于模型改类型，也先于拒答（第 9.10 节）
+        u = {"kind": "answer", "intent": "definition", "params": {"definition": mentioned.id}, "named": []}
+    elif route == "loop":
         run_model_loop = True
         if rules["kind"] != "unclear":
             u = rules
@@ -1483,6 +1521,8 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
         kind, reply = "out_of_scope", OUT_OF_SCOPE_REPLY
     elif u.get("intent") == "model_note":
         kind, reply = "answer", _model_glossary(text)
+    elif u.get("intent") == "definition":
+        kind, reply = "answer", _definition_reply(sits, definition_get(u["params"]["definition"]))
     elif u["kind"] == "unclear":
         title = "工作台" if subject is None else sits.subject_title(subject_type, sid)
         kind, reply = _offer_clarify() if _belongs(text, candidates, title) else _offer_decline()
@@ -1542,7 +1582,10 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
         )
         composed["concept"] = concept
         composed["sources"] = sources
-    if model is not None and skill == "task" and kind in ("focus", "answer") and view is not None:
+    if model is not None and u.get("intent") == "definition" and kind == "answer":
+        progress("principle")
+        composed["principle"] = _principle_text(model, sits, text, reply)
+    elif model is not None and skill == "task" and kind in ("focus", "answer") and view is not None:
         progress("principle")
         composed["principle"] = _principle(model, sits, world, subject, view, text, reply)
 

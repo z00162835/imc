@@ -115,6 +115,50 @@ def test_ac37_lookup_skill_does_not_search_outside_the_business(api):
     assert model.steps == [{"tool": "find", "name": "Joy公司"}]
 
 
+def test_ac39_definition_alias_answers_before_decline(api):
+    from app.agents.aico_llm import ROUTE_PROMPT
+
+    assert "使用默认密码的风险是什么" in ROUTE_PROMPT
+    assert "今天天气怎么样" in ROUTE_PROMPT
+    board = api.get("/kanban").json()
+    facts = api.facts()
+    devices = sum(1 for row in facts[0] if row[-1])
+    open_tasks = sum(1 for task in api.tasks() if task.definition_id == "R-SEC-02" and task.status != "done")
+    out = api.say("kanban", None, "使用默认密码的风险是什么？")
+    reply = out["turn"]["reply"]
+    assert out["turn"]["kind"] == "answer"
+    assert out["turn"]["skill"] == "task"
+    assert "公开" in reply or "红线" in reply
+    assert f"{devices} 台" in reply
+    assert f"{open_tasks} 条" in reply
+    assert out["emphasis"] == board["emphasis"]
+    assert api.facts() == facts
+    assert "不在回答范围内" not in [step["label"] for step in out["turn"]["steps"]]
+
+    device = api.device("SW-CORE-21")
+    on_device = api.say("device", device.id, "使用默认密码的风险是什么？")
+    assert on_device["turn"]["kind"] == "focus"
+    assert on_device["situation"]["focus"]["intent"] == "risk"
+
+    assert api.say("kanban", None, "今天天气怎么样")["turn"]["kind"] == "decline"
+
+    principle = "到达管理面的人可以用公开的口令登录。"
+    model = ScriptModel([{"route": "loop"}, {"principle": principle}, {"kind": "unclear"}])
+    aico_llm.use(model)
+    looped = api.say("kanban", None, "使用默认密码的风险是什么？")
+    assert looped["turn"]["kind"] == "answer"
+    assert "公开" in looped["turn"]["reply"] or "红线" in looped["turn"]["reply"]
+    assert looped["turn"]["principle"] == principle
+    assert model.steps == [{"kind": "unclear"}]
+    assert "理解这句话" not in [step["label"] for step in looped["turn"]["steps"]]
+
+    model = ScriptModel([{"route": "rule"}, {"principle": "大约有 99 台。"}])
+    aico_llm.use(model)
+    dropped = api.say("kanban", None, "使用默认密码的风险是什么？")
+    assert dropped["turn"]["principle"] == ""
+    assert "公开" in dropped["turn"]["reply"] or "红线" in dropped["turn"]["reply"]
+
+
 def test_ac32_value_task_does_not_offer_the_risk_formula(api):
     task = api.task("Wi-Fi 6 改造机会", "集团总部")
     out = api.say("value", task.id, "给出风险模型")
