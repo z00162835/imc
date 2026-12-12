@@ -2,7 +2,7 @@
 
 设备管理云的原型：一个语义世界，八个 Agent。巡检、安全、故障、知识构建、风险、价值负责发现、评估、执行和复评；分析 Agent 按租户模板生成 PDF 报告；AICO 调度、归并、推送，并回答问题。这些步骤都是确定的。只有和 AICO 的对话可以接大模型，不接也能用。
 
-设计文档：[docs/superpowers/specs/2026-11-15-imc-prototype-design.md](docs/superpowers/specs/2026-11-15-imc-prototype-design.md)（规格第 27 版）。给编码 Agent 的约定在 [AGENTS.md](AGENTS.md)。
+设计文档：[docs/superpowers/specs/2026-11-15-imc-prototype-design.md](docs/superpowers/specs/2026-11-15-imc-prototype-design.md)（规格第 33 版）。给编码 Agent 的约定在 [AGENTS.md](AGENTS.md)。
 
 ## 概览
 
@@ -61,13 +61,13 @@ export IMC_LLM_TIMEOUT=20                            # 可选，单次调用超�
 uv run uvicorn app.main:create_app --factory --port 8010
 ```
 
-前三个缺一个就不接模型。标题旁显示模型名，未配置时显示「未接模型」。配置后，普通的话先路由再回答。理解失败时这一轮标「规则匹配」；措辞对不上材料时标「模板回答」。对话循环在 `backend/app/agents/aico.yaml`，技能在 `backend/app/agents/skills/`。
+前三个缺一个就不接模型。标题旁显示模型名，未配置时显示「未接模型」。配置后，手打的、规则还没精确对上的话，先按当前事态改写成明确的问句，再回答。理解失败时这一轮标「规则匹配」；措辞对不上材料时标「模板回答」。对话循环在 `backend/app/agents/aico.yaml`，技能在 `backend/app/agents/skills/`。
 
 ## 和 AICO 对话
 
-顶部是输入条，也可以按 `Ctrl+D`。浮层点外侧或按 `Esc` 收起。改了页面的回答下面有「查看事态 ›」，看板上是「查看高亮 ›」。
+顶部是输入条。浮层点外侧或按 `Esc` 收起。改了页面的回答下面有「查看事态 ›」，看板上是「查看高亮 ›」。对话标题跟着当前焦点走：看板上问过先做什么，标题是「先处理 · 任务名」，接着问「怎么处理」会打开排在最前的那张卡片。没有接模型时用这句标题；接了模型时，只有在问原因、后果或处置时才总结一句，对不上材料就退回这句。接了模型时，像「固件是什么意思」这种规则对不上的话，会先说明这个词，再按当前页回答后果。
 
-- 问当前页，例如「为什么是高风险」「BIA 是什么」。说明、高亮和建议跟着这个问题改。
+- 问当前页，例如「为什么是高风险」「BIA 是什么」。说明、高亮和建议跟着这个问题改。问「你是谁」或「AICO是什么意思」时，回答 AICO 自己是谁，当前任务的焦点不变。
 - 直接说已有对象的名字会打开它。说「换成上海站点」会被拒绝。
 - 业务领域以外，例如「给出华为公司的分析」，留在当前页，并给出可以改问的句子。看板上问「使用默认密码的风险是什么」，按已有定义说明，并写上当前还有多少台设备、多少条未完成任务。天气这类问题仍拒答。
 - 报告有三种说法。句子里有「报告」，例如「给 Joy公司 出一份报告」。或者句首写 `report`、`/report`。先输入 `/` 时，列表里可以选 `report`，输入框变成 `/report `。`report 南京站点` 先读取所属租户的模板（还没另存时就是系统默认模板），再生成该站点的 PDF。回答下面有「查看报告 ›」，点进去打开这份 PDF。从左栏进入 Agent，选中分析 Agent，相关信息的「报告」里是同一份，点开也是这一处。
@@ -89,6 +89,7 @@ uv run uvicorn app.main:create_app --factory --port 8010
 
 ```bash
 cd backend && uv run pytest                              # SPEC 第 13 节；不联网，不需要模型
+cd backend && uv run python -m eval.replay               # 模型路径的固定例句；没配模型就退出，不读例句
 cd backend && uv run python ../test/llm_api.py           # 真实调用模型；密钥只从环境变量读
 cd frontend && npm run build                             # 类型检查和打包
 cd frontend && node --experimental-strip-types --test *.test.ts

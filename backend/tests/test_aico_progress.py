@@ -45,14 +45,14 @@ def test_the_first_step_arrives_before_the_model_returns(api):
         "POST",
         "/api/aico/stream",
         headers=api.chen,
-        json={"world": "value", "subject_id": task.id, "text": "这是什么问题"},
+        json={"world": "value", "subject_id": task.id, "text": "这事儿咋整"},
     ) as response:
         lines = response.iter_lines()
         first = json.loads(next(lines))
         seen_at = time.monotonic()
         release.set()
         rest = [json.loads(line) for line in lines if line.strip()]
-    assert first == {"event": "step", "step": {"id": "route", "label": "分析问题"}}
+    assert first == {"event": "step", "step": {"id": "rules", "label": "对照已有问法"}}
     assert finished_at and seen_at < finished_at[0], (seen_at - started, finished_at[0] - started)
     assert rest[-1]["event"] == "done"
     assert rest[-1]["result"]["turn"]["reply"]

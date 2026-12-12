@@ -21,6 +21,8 @@ class ScriptModel:
         self.steps = list(steps)
 
     def complete(self, system, user):
+        if system is aico_llm.REWRITE_PROMPT:
+            return {"rewritten": []}
         return dict(self.steps.pop(0) if self.steps else {"concept": ""})
 
 

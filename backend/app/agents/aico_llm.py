@@ -19,7 +19,7 @@ from typing import Any, Protocol
 
 import anthropic
 
-from .aico_agent import AICO, COMPOSE_PROMPT, PRINCIPLE_PROMPT, ROUTE_PROMPT, UNDERSTAND_PROMPT
+from .aico_agent import AICO, COMPOSE_PROMPT, PRINCIPLE_PROMPT, REWRITE_PROMPT, ROUTE_PROMPT, UNDERSTAND_PROMPT
 
 
 class LlmError(Exception):

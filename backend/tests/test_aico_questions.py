@@ -218,7 +218,9 @@ class FakeModel:
         self.calls = []
 
     def complete(self, system, user):
-        if system is aico_llm.ROUTE_PROMPT:
+        if system is aico_llm.REWRITE_PROMPT:
+            step = "rewrite"
+        elif system is aico_llm.ROUTE_PROMPT:
             step = "route"
         elif system is aico_llm.UNDERSTAND_PROMPT:
             step = "understand"
@@ -226,15 +228,21 @@ class FakeModel:
             step = "compose"
         elif system is aico_llm.PRINCIPLE_PROMPT:
             step = "principle"
+        elif system is aico_dialog.TITLE_PROMPT:
+            step = "title"
         else:
             step = "skill"
         self.calls.append((step, user))
         if step in self.fail:
             raise aico_llm.LlmError("超时")
+        if step == "rewrite":
+            return {"rewritten": []}
         if step == "route":
             return {"route": "loop"}
         if step == "principle":
             return {"principle": ""}
+        if step == "title":
+            return {"title": ""}
         if step == "skill":
             return {"kind": "unclear"}
         return self.understood if step == "understand" else self.written
@@ -250,21 +258,19 @@ def test_ac23_model_understands_and_writes(api):
     # 这句话规则匹配不出来，要靠模型理解
     out = check_contract(api, "risk", t.id, "那台咋才算个中啊")
     sit = out["situation"]
-    assert out["turn"]["kind"] == "focus" and out["turn"]["via"] == {"understand": "llm", "compose": "llm"}
+    assert out["turn"]["kind"] == "focus" and out["turn"]["via"] == {"understand": "llm", "compose": "template"}
     assert sit["focus"]["intent"] == "level"
-    # 取材和焦点由后端按理解结果算出
+    # 取材和焦点由后端按理解结果算出，世界句用模板
     assert sit["emphasis"]["node_ids"] == dev(api, "SW-CORE-21") + [f"site:{api.site('南京站点').id}"]
     assert "影响半径 0.86：SW-CORE-21 加上它的下游设备" in steps(sit)
-    # 文字是模型写的
-    assert out["turn"]["reply"] == sit["focus"]["answer"] == GOOD["reply"]
-    assert sit["subject"]["summary"] == GOOD["summary"] and sit["advice"]["summary"] == GOOD["advice"]
-    # 模型只拿到后端给的材料：理解时是问题类型和对象名，措辞时是算好的事实，原理另一次
-    (_, _route_input), (_, understand_input), (_, compose_input), (principle_step, _) = model.calls
+    assert out["turn"]["reply"] == sit["focus"]["answer"]
+    assert out["turn"]["reply"].startswith("SW-CORE-21 的等级是中：严重度 50（一般）× 影响面 0.65")
+    # 规则对不上先改写。改写没有问句时，调用依次是改写、路由、理解、一般原理、标题
+    (rewrite_step, _), (route_step, _), (_, understand_input), (principle_step, _), (title_step, _) = model.calls
+    assert rewrite_step == "rewrite" and route_step == "route"
     assert "南京站点" in understand_input and '"level"' in understand_input
-    assert "严重度 50（一般）× 影响面 0.65" in compose_input
-    assert principle_step == "principle"
-    # 读取事态不调用模型。调用依次是路由、理解、措辞、一般原理
-    assert api.situation("risk", t.id) == sit and len(model.calls) == 4
+    assert principle_step == "principle" and title_step == "title"
+    assert api.situation("risk", t.id) == sit and len(model.calls) == 5
 
 
 @pytest.mark.parametrize(
@@ -359,8 +365,9 @@ def test_ac24_stored_text_only_while_materials_unchanged(api):
     aico_llm.use(model)
     api.say("risk", t.id, "批了以后会咋样")
     sit = api.situation("risk", t.id)
-    assert sit["focus"]["answer"] == written["reply"] and sit["focus"]["changed"] is False
-    assert sit["subject"]["summary"] == written["summary"]
+    template = "审核通过后，故障 Agent 只对批准的站点执行「恢复故障的上联端口」。这个动作不中断业务。执行后知识构建 Agent 把结果写入语义世界，风险 Agent 复评；复评通过的成员标为已验证，全部成员验证后任务完成。"
+    assert sit["focus"]["answer"] == template and sit["focus"]["changed"] is False
+    assert sit["subject"]["summary"] == "核心交换机配置了主备上联，但现在只有一条可用。审核通过后由 故障 Agent 执行「恢复故障的上联端口」，这个动作不中断业务。"
 
     # 事实变了：不再显示模型当时写的文字，改用按当前事实拼出的模板文字，并且不调用模型
     api.post(f"/tasks/{t.id}/start")
@@ -374,7 +381,7 @@ def test_ac24_stored_text_only_while_materials_unchanged(api):
     assert len(model.calls) == calls
     # 对话记录里仍是当时的回答
     conv = api.get("/aico/conversations", world="risk").json()[0]
-    assert api.get(f"/aico/conversations/{conv['id']}/turns").json()[-1]["reply"] == written["reply"]
+    assert api.get(f"/aico/conversations/{conv['id']}/turns").json()[-1]["reply"] == template
 
 
 def test_ac24_rule_turns_also_report_changed_facts(api):
@@ -470,7 +477,7 @@ def test_ac23_anthropic_compatible_client(monkeypatch):
     assert body["model"] == "demo-model" and "怎么处理" in body["messages"][0]["content"]
     assert body["system"] is aico_llm.UNDERSTAND_PROMPT
     assert body["max_tokens"] == 1024 and "temperature" not in body
-    assert [s.id for s in aico_llm.AICO.steps] == ["route", "understand", "compose", "principle", "lookup", "model", "task", "term"]
+    assert [s.id for s in aico_llm.AICO.steps] == ["route", "rewrite", "understand", "compose", "principle", "lookup", "model", "task", "term"]
     assert "tools" not in body
     assert [tool.name for tool in aico_llm.AICO.step("lookup").tools] == ["find", "describe", "web"]
     assert [tool.name for tool in aico_llm.AICO.step("task").tools] == ["look"]

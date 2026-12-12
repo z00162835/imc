@@ -16,6 +16,8 @@ class ScriptModel:
         self.systems = []
 
     def complete(self, system, user):
+        if system is aico_llm.REWRITE_PROMPT:
+            return {"rewritten": []}
         self.systems.append(system)
         step = self.steps.pop(0) if self.steps else {"text": ""}
         return dict(step)
@@ -112,7 +114,9 @@ def test_ac37_lookup_skill_does_not_search_outside_the_business(api):
     opened = api.say("kanban", None, "分析一下 Joy公司")
     assert opened["navigate"]["world"] == "tenant"
     assert opened["navigate"]["id"] == joy.id
-    assert model.steps == [{"tool": "find", "name": "Joy公司"}]
+    assert "查找对象" not in [step["label"] for step in opened["turn"]["steps"]]
+    # 打开租户是焦点轮，标题总结会再要一次模型；预留的 find 被丢掉，没有执行。
+    assert model.steps == []
 
 
 def test_ac39_definition_alias_answers_before_decline(api):
@@ -143,16 +147,18 @@ def test_ac39_definition_alias_answers_before_decline(api):
     assert api.say("kanban", None, "今天天气怎么样")["turn"]["kind"] == "decline"
 
     principle = "到达管理面的人可以用公开的口令登录。"
-    model = ScriptModel([{"route": "loop"}, {"principle": principle}, {"kind": "unclear"}])
+    model = ScriptModel([{"principle": principle}, {"kind": "unclear"}])
     aico_llm.use(model)
     looped = api.say("kanban", None, "使用默认密码的风险是什么？")
     assert looped["turn"]["kind"] == "answer"
     assert "公开" in looped["turn"]["reply"] or "红线" in looped["turn"]["reply"]
     assert looped["turn"]["principle"] == principle
+    assert looped["turn"]["via"]["compose"] == "template"
     assert model.steps == [{"kind": "unclear"}]
+    assert "分析问题" not in [step["label"] for step in looped["turn"]["steps"]]
     assert "理解这句话" not in [step["label"] for step in looped["turn"]["steps"]]
 
-    model = ScriptModel([{"route": "rule"}, {"principle": "大约有 99 台。"}])
+    model = ScriptModel([{"principle": "大约有 99 台。"}])
     aico_llm.use(model)
     dropped = api.say("kanban", None, "使用默认密码的风险是什么？")
     assert dropped["turn"]["principle"] == ""
@@ -201,7 +207,10 @@ def test_ac32_model_skill_answers_without_a_tool_loop(api):
     assert out["situation"]["focus"]["intent"] == "calc"
     assert "风险分" in out["turn"]["reply"]
     assert out["turn"]["candidates"] == []
+    # 规则对不上才路由，接着理解成评估模型技能。怎么算不写原理、也不总结标题
     assert len(model.systems) == 2
+    assert _tools(model.systems[0]) == []
+    assert _tools(model.systems[1]) == []
 
 
 def test_ac32_unnamed_object_offers_member_names(api):

@@ -30,6 +30,8 @@ const turnsBox = ref<HTMLElement | null>(null)
 const shownTurns = computed(() => [...aico.turns].reverse())
 
 const contextLabel = computed(() => {
+  const conv = aico.current
+  if (conv && (conv.title_from === 'default' || conv.title_from === 'model')) return conv.title
   const { world, title } = wb.context
   return `${WORLD_LABEL[world]} · ${title}`
 })
@@ -265,7 +267,6 @@ async function pick(id: number) {
       />
       <span class="context muted" :title="contextLabel">{{ contextLabel }}</span>
       <span v-if="aico.busy" class="muted live-now">正在{{ aico.steps.at(-1)?.label || '回答' }} · 已用 {{ seconds }} 秒</span>
-      <kbd>Ctrl+D</kbd>
     </div>
     <div v-if="menuVisible" class="slash" role="listbox" aria-label="技能">
       <button
@@ -508,14 +509,6 @@ async function pick(id: number) {
   font: inherit;
   color: inherit;
   background: transparent;
-}
-
-kbd {
-  font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--imc-muted);
-  border: 1px solid var(--imc-line);
-  border-radius: var(--imc-radius);
-  padding: 3px 6px;
 }
 
 .scrim {

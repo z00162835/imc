@@ -16,9 +16,13 @@ class ScriptModel:
     def __init__(self, steps):
         self.steps = list(steps)
         self.systems = []
+        self.users = []
 
     def complete(self, system, user):
+        if system is aico_llm.REWRITE_PROMPT:
+            return {"rewritten": []}
         self.systems.append(system)
+        self.users.append(user)
         step = self.steps.pop(0) if self.steps else {"concept": ""}
         return dict(step)
 
@@ -84,7 +88,7 @@ def test_ac31_explain_opportunity_model_answers_directly(api, search):
     assert task.grade in reply
     assert search.queries == []
 
-    aico_llm.use(ScriptModel([{"route": "loop"}] + [{"tool": "web", "query": f"q{i}"} for i in range(9)]))
+    aico_llm.use(ScriptModel([{"tool": "web", "query": f"q{i}"} for i in range(9)]))
     out = api.say("value", task.id, "解释机会分析模型")
     assert out["turn"]["kind"] == "focus"
     assert len(search.queries) == 1
@@ -93,7 +97,6 @@ def test_ac31_explain_opportunity_model_answers_directly(api, search):
 
 def test_ac31_model_summary_keeps_a_concept_from_search(api, search):
     aico_llm.use(ScriptModel([
-        {"route": "loop"},
         {"tool": "web", "query": "商机评分模型是什么"},
         {"concept": "这类评分模型用来给机会排优先级。"},
     ]))
@@ -156,7 +159,6 @@ def test_ac31_route_rule_skips_the_loop_and_loop_keeps_the_rule_intent(api):
     assert _tools(ruled.systems[1]) == []
 
     locked = ScriptModel([
-        {"route": "loop"},
         {"principle": "终端密集时一台 AP 要同时服务更多终端，空口更容易挤满。不改造的话，人多的时候速率会掉下来。"},
     ])
     aico_llm.use(locked)
@@ -171,27 +173,25 @@ def test_ac31_gate_still_routes_before_the_rule(api):
     task = _wifi(api)
     out = api.say("value", task.id, "换成别的")
     assert out["turn"]["kind"] == "out_of_scope"
-    assert len(model.systems) == 1
-    assert _tools(model.systems[0]) == []
+    assert model.systems == []
     weather = api.say("value", task.id, "今天天气怎么样")
     assert weather["turn"]["kind"] == "decline"
 
 
-def test_ac31_unclear_question_selects_a_skill_then_only_its_tools(api):
+def test_ac43_page_snapshot_replaces_the_look_loop(api):
+    task = _wifi(api)
+    plain = api.say("value", task.id, "怎么处理")["turn"]["reply"]
     model = ScriptModel([
         {"route": "loop"},
-        {"skill": "task"},
         {"kind": "ask", "intent": "how", "objects": []},
-        {"reply": "先点接手，再决定是否采纳。", "summary": "先接手。", "advice": "采纳前先接手。"},
     ])
     aico_llm.use(model)
-    task = _wifi(api)
     out = api.say("value", task.id, "这事儿咋整")
     assert out["situation"]["focus"]["intent"] == "how"
-    assert _tools(model.systems[0]) == []
-    assert _tools(model.systems[1]) == []
-    assert _tools(model.systems[2]) == ["look"]
-    assert _tools(model.systems[3]) == []
+    assert out["turn"]["reply"] == plain
+    assert "Wi-Fi 6 改造机会 · 集团总部" in model.users[1]
+    assert "商机得分" in model.users[1]
+    assert all(_tools(system) != ["look"] for system in model.systems)
 
 
 def test_ac31_unknown_skill_is_unrecognized(api):
@@ -214,7 +214,7 @@ def test_ac31_task_skill_writes_a_principle_without_new_numbers(api):
     assert plain["turn"]["principle"] == ""
 
     told = "终端密集时一台 AP 要同时服务更多终端，空口更容易挤满。不改造的话，人多的时候速率会掉下来。"
-    model = ScriptModel([{"route": "rule"}, {"principle": told}])
+    model = ScriptModel([{"principle": told}])
     aico_llm.use(model)
     out = api.say("value", task.id, question)
     assert out["turn"]["reply"] == plain["turn"]["reply"]
@@ -223,19 +223,19 @@ def test_ac31_task_skill_writes_a_principle_without_new_numbers(api):
     assert any(step["label"] == "补充一般原理" for step in out["turn"]["steps"])
     assert all(_tools(system) != ["look"] for system in model.systems)
 
-    aico_llm.use(ScriptModel([{"route": "rule"}, {"principle": "大约还有 99 台老 AP。"}]))
+    aico_llm.use(ScriptModel([{"principle": "大约还有 99 台老 AP。"}]))
     dropped = api.say("value", task.id, question)
     assert dropped["turn"]["principle"] == ""
     assert dropped["turn"]["reply"].startswith("原因是")
 
-    aico_llm.use(ScriptModel([{"route": "rule"}, {"principle": ""}]))
+    aico_llm.use(ScriptModel([{"principle": ""}]))
     what = api.say("value", task.id, "这是什么问题")
     assert what["turn"]["principle"] == ""
     assert what["situation"]["focus"]["intent"] == "what"
 
 
 def test_ac31_concept_stops_at_the_shared_budget(api, search):
-    aico_llm.use(ScriptModel([{"route": "loop"}] + [{"tool": "web", "query": f"q{i}"} for i in range(9)] + [{"concept": "模型里有 48 档。"}]))
+    aico_llm.use(ScriptModel([{"tool": "web", "query": f"q{i}"} for i in range(9)] + [{"concept": "模型里有 48 档。"}]))
     task = _wifi(api)
     out = api.say("value", task.id, "给出价值分析模型的综述")
     assert len(search.queries) == 1
@@ -243,12 +243,13 @@ def test_ac31_concept_stops_at_the_shared_budget(api, search):
     assert "商机得分" in out["turn"]["reply"]
 
     search.queries.clear()
-    held = ScriptModel([{"route": "loop"}, {"tool": "web", "query": "应被拒绝"}])
+    held = ScriptModel([{"tool": "web", "query": "应被拒绝"}])
     aico_llm.use(held)
     ticks = iter([0, 100])
     aico_search.use_clock(lambda: next(ticks, 100))
     out = api.say("value", task.id, "给出价值分析的模型描述")
     assert search.queries == []
+    # 钟点到了就不再调用模型，搜索没有发出
     assert held.steps == [{"tool": "web", "query": "应被拒绝"}]
     assert "商机得分" in out["turn"]["reply"]
     aico_search.use_clock(None)
@@ -258,9 +259,9 @@ def test_ac31_skill_loop_checks_the_clock_before_the_next_call(api):
     task = _wifi(api)
     model = ScriptModel([
         {"route": "loop"},
-        {"skill": "task"},
-        {"tool": "look"},
-        {"kind": "ask", "intent": "how", "objects": []},
+        {"skill": "term"},
+        {"tool": "glossary", "name": "上联冗余"},
+        {"kind": "ask", "intent": "term", "term": "上联冗余", "objects": []},
     ])
     aico_llm.use(model)
     reads = {"n": 0}
@@ -273,4 +274,5 @@ def test_ac31_skill_loop_checks_the_clock_before_the_next_call(api):
     out = api.say("value", task.id, "这事儿咋整")
     aico_search.use_clock(None)
     assert out["turn"]["kind"] == "clarify"
-    assert model.steps == [{"kind": "ask", "intent": "how", "objects": []}]
+    assert all(_tools(system) != ["look"] for system in model.systems)
+    assert model.steps == [{"kind": "ask", "intent": "term", "term": "上联冗余", "objects": []}]

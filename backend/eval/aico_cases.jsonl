@@ -1,0 +1,6 @@
+{"id": "default-password", "world": "kanban", "text": "使用默认密码的风险是什么", "expect": {"kind": "answer", "intent": "definition"}, "facts_from": "definition"}
+{"id": "weather", "world": "kanban", "text": "今天天气怎么样", "expect": {"kind": "decline"}, "facts_from": "none"}
+{"id": "colloquial", "world": "value", "subject": {"title": "Wi-Fi 6 改造机会", "site": "集团总部"}, "text": "这事儿咋整", "expect": {"kind": "focus", "intent": "how"}, "facts_from": "situation"}
+{"id": "follow", "turns": [{"world": "kanban", "text": "今天先做什么", "expect": {"kind": "focus", "intent": "order"}, "facts_from": "situation"}, {"world": "kanban", "text": "怎么处理", "expect": {"kind": "focus", "intent": "how", "navigate_world": "risk"}, "facts_from": "situation"}]}
+{"id": "firmware-meaning", "world": "risk", "subject": {"title": "固件低于基线", "site": "Joy公司"}, "text": "固件是什么意思", "expect": {"kind": "focus", "intent": "impact"}, "facts_from": "situation"}
+{"id": "firmware-where", "world": "risk", "subject": {"title": "固件低于基线", "site": "Joy公司"}, "text": "固件是在什么地方用", "expect": {"kind": "focus"}, "facts_from": "situation"}

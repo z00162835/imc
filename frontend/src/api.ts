@@ -265,6 +265,8 @@ export interface Conversation {
   id: number
   world: AnyWorld
   title: string
+  /** opening：开场那句；default：按当前焦点重算；model：模型总结且仍对得上材料 */
+  title_from?: 'opening' | 'default' | 'model'
   is_current: boolean
   turn_count: number
   created_at: string

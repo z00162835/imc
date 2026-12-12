@@ -42,6 +42,40 @@ CATEGORIES = tuple(CATEGORY_WORDS.values())
 
 RESET_REPLY = "已恢复默认，清除了这个主体上的焦点。"
 OUT_OF_SCOPE_REPLY = "我不会新建、删除或关闭任务，也不会替你执行操作。要打开已经存在的设备或租户，直接说出它的名字。"
+SELF_REPLY = "我是 AICO。我把已经成立的事态归并成任务并推送给你，也可以在当前页面上回答问题。我不能新建、删除或关闭任务，也不能替你执行操作。"
+_TASK_WHO = ("谁发现", "谁评估", "谁执行", "谁负责", "谁来", "谁处理", "谁审核")
+_SELF_YOU = ("你是谁", "你是什么", "你叫什么", "你能做", "你是干", "你是啥", "你是哪")
+_SELF_AICO = ("是什么", "什么意思", "是谁", "指什么", "什么是", "能做什么")
+TITLE_PROMPT = (
+    "用不超过 20 个字给这轮对话起一个标题。只使用给出的默认标题和回答里已经出现的名字和数字。"
+    "输出 JSON：{\"title\":\"...\"}。"
+)
+
+# 标题里「这一问」用客户已经看见的说法，不把内部类型名露出去。
+_INTENT_TITLE = {
+    "what": "这是什么",
+    "explain": "依据",
+    "level": "定级",
+    "calc": "怎么算",
+    "how": "处置",
+    "after": "审核之后",
+    "impact": "影响",
+    "order": "顺序",
+    "who": "谁来做",
+    "term": "术语",
+    "rank": "哪个站点",
+    "category": "类别",
+    "value": "机会",
+    "found": "发现",
+    "review": "待审核",
+    "collab": "协作",
+    "connect": "连接",
+    "risk": "风险",
+    "filter": "筛选",
+    "object": "对象",
+}
+_CATEGORY_TITLE = {"security": "安全", "availability": "可用性", "version": "版本"}
+_DIRECTION_TITLE = {"up": "上联", "down": "下联", "both": "连接"}
 
 # 各世界里的问题类型（SPEC 第 9.3 节）。类型是封闭的：模型只能从这里选，归不进去就澄清（第 9.9 节）。
 _TASK_INTENTS = {
@@ -186,12 +220,17 @@ def turns(session: Session, conv: Conversation) -> list[Turn]:
     return list(session.scalars(select(Turn).where(Turn.conversation_id == conv.id).order_by(Turn.id)))
 
 
-def conversation_json(session: Session, conv: Conversation) -> dict[str, Any]:
+def conversation_json(session: Session, conv: Conversation, sits: Situations | None = None) -> dict[str, Any]:
+    if sits is None:
+        owner = session.get(User, conv.user_id)
+        sits = Situations(session, owner)
+    title, title_from = display_title(session, sits, conv)
     last = session.scalars(select(Turn).where(Turn.conversation_id == conv.id).order_by(Turn.id.desc())).first()
     return {
         "id": conv.id,
         "world": conv.world,
-        "title": conv.title,
+        "title": title,
+        "title_from": title_from,
         "is_current": conv.is_current,
         "turn_count": turn_count(session, conv),
         "created_at": conv.created_at.isoformat(),
@@ -219,6 +258,8 @@ def turn_json(sits: Situations, conv: Conversation, turn: Turn) -> dict[str, Any
         "text": turn.text,
         "reply": turn.reply,
         "principle": composed.get("principle") or "",
+        "gloss": composed.get("gloss") or "",
+        "rewritten": composed.get("rewritten") or [],
         "concept": concept,
         "sources": sources,
         "kind": turn.kind,
@@ -246,9 +287,12 @@ def journal(session: Session, user: User, q: str = "", world: str | None = None)
         stmt = stmt.where(Conversation.world == world)
     needle = q.strip().casefold()
     out = []
+    shown: dict[int, str] = {}
     for turn, conv in session.execute(stmt).all():
         item = turn_json(sits, conv, turn)
-        item["conversation_title"] = conv.title
+        if conv.id not in shown:
+            shown[conv.id] = display_title(session, sits, conv)[0]
+        item["conversation_title"] = shown[conv.id]
         hay = " ".join((item["text"], item["reply"], item["subject_title"], WORLD_NAME[conv.world])).casefold()
         if needle and needle not in hay:
             continue
@@ -404,7 +448,7 @@ def situation_for(
         "turn_id": turn.id,
         "text": turn.text,
         "reply": turn.reply,
-        "answer": (written.get("reply") or view["reply"]) if fresh else view["reply"],
+        "answer": (turn.reply if composed.get("rewritten") else (written.get("reply") or view["reply"])) if fresh else view["reply"],
         "principle": composed.get("principle") or "",
         "concept": concept,
         "sources": composed.get("sources") or [] if concept else [],
@@ -428,7 +472,7 @@ def kanban_for(session: Session, user: User, turn_id: int | None = None) -> dict
     data = kanban_service.kanban(sits.scope)
     turn = _focus_turn(session, user, "kanban", "kanban", None, turn_id)
     data["emphasis"] = None if turn is None else _kanban_emphasis(sits, turn.focus)
-    data["suggestions"] = _suggest(KANBAN_SUGGESTIONS, set())
+    data["suggestions"] = _kanban_suggestions(session, user, sits, turn)
     if turn_id is None:
         texts = _clarify_texts(session, user, "kanban", "kanban", None)
         if texts:
@@ -513,6 +557,8 @@ def _term(text: str) -> str | None:
     return term.id if term else None
 
 
+# 原因、后果、比较、处置才请模型补原理和标题。其余问法世界句已经答完。
+_PROSE_INTENTS = frozenset({"explain", "level", "impact", "how", "after"})
 HOW_WORDS = ("怎么处理", "怎么办", "怎么做", "怎么解决", "怎么修", "如何处理", "如何解决", "下一步", "我该", "该做什么", "要做什么", "处置", "处理方法", "怎么决定")
 ORDER_WORDS = ("先处理", "先做", "先审", "先批", "先看哪", "优先", "顺序", "哪个先", "最急", "最要紧")
 
@@ -626,12 +672,23 @@ def _match(world: str, text: str, named: bool) -> tuple[str, dict[str, Any]] | N
     return None
 
 
+def _asks_self(text: str) -> bool:
+    """在问正在对话的 AICO，不是在问这条任务由谁来做。"""
+    if _has(text, *_TASK_WHO):
+        return False
+    if _has(text, *_SELF_YOU):
+        return True
+    return bool(re.search(r"AICO", text, re.I) and _has(text, *_SELF_AICO))
+
+
 def _by_rules(world: str, text: str, candidates: list) -> dict[str, Any]:
-    """确定性路径的理解：先判断重置和越界，再按世界匹配问题类型。"""
+    """确定性路径的理解：先判断重置、越界和是不是在问 AICO 自己，再按世界匹配问题类型。"""
     if _has(text, *RESET_WORDS):
         return {"kind": "reset"}
     if _has(text, *OUT_OF_SCOPE_WORDS):
         return {"kind": "out_of_scope"}
+    if _asks_self(text):
+        return {"kind": "self"}
     named = _named(text, candidates)
     hit = _match(world, text, bool(named))
     if hit is None:
@@ -639,8 +696,11 @@ def _by_rules(world: str, text: str, candidates: list) -> dict[str, Any]:
     return {"kind": "ask", "intent": hit[0], "params": hit[1], "named": named}
 
 
-def _by_model(model: aico_llm.Model, sits: Situations, world: str, subject: Any, text: str, candidates: list, focus: dict | None) -> dict[str, Any]:
-    """模型路径的理解。模型的输出逐项校验：类型、对象、术语都只能取自后端给的表，否则算未识别。"""
+def _by_model(model: aico_llm.Model, sits: Situations, world: str, subject: Any, text: str, candidates: list, focus: dict | None, page: str | None = None) -> dict[str, Any]:
+    """模型路径的理解。模型的输出逐项校验：类型、对象、术语都只能取自后端给的表，否则算未识别。
+
+    page 是当前页已经拼好的标题、说明和事实。有它时模型只返回封闭类型，不再为 look 进循环。
+    """
     context = {
         "world": world,
         "subject": "工作台" if world == "kanban" else sits.subject_title(SUBJECT_TYPE[world], subject.id),
@@ -648,8 +708,11 @@ def _by_model(model: aico_llm.Model, sits: Situations, world: str, subject: Any,
         "objects": [names[0] for names, _ in candidates],
         "terms": [t.name for t in glossary.TERMS],
         "focus": {"intent": focus["intent"], "scope": sits.ref_names(focus["focus_scope"])} if focus else None,
-        "skills": aico_skills.catalog(),
     }
+    if page:
+        context["page"] = page
+    else:
+        context["skills"] = aico_skills.catalog()
     raw = aico_llm.understand(model, text, context)
     chosen = raw.get("skill")
     if isinstance(chosen, str) and chosen:
@@ -725,18 +788,202 @@ def _first_task(sits: Situations):
     return kanban_service.sort_tasks(todo)[0] if todo else None
 
 
+def _sha(text: str) -> str:
+    return hashlib.sha1(text.encode()).hexdigest()
+
+
+def _order_built(sits: Situations) -> tuple[dict, str, str] | None:
+    """先做什么：焦点、模板回答、默认标题。没有未完成任务时返回 None。"""
+    first = _first_task(sits)
+    if first is None:
+        return None
+    item = sits.task_item(first)
+    reply = f"建议先处理「{item['label']}」（{item['detail']}）。看板按安全优先、等级从高到低、同一等级里风险分从高到低排列。"
+    return {"intent": "order", "params": {}, "scope": [], "focus_scope": []}, reply, f"先处理 · {item['label']}"
+
+
+def _filter_phrase(sits: Situations, filters: list[dict[str, Any]]) -> str:
+    words = []
+    for item in filters:
+        kind = item.get("type")
+        if kind == "high":
+            words.append("高风险")
+        elif kind == "category":
+            words.append(_CATEGORY_TITLE.get(item.get("value"), "类别"))
+        elif kind == "value":
+            words.append("机会")
+        elif kind == "site":
+            site = sits.scope.world.site(item.get("value"))
+            if site is not None:
+                words.append(site.name)
+    return " · ".join(words) if words else "筛选"
+
+
+def _short_name(world: str, subject: Any) -> str:
+    if world in ("risk", "value"):
+        return subject.title
+    if world == "lead":
+        return definition_get(subject.definition_id).name
+    return subject.name
+
+
+def _tail(sits: Situations, focus: dict[str, Any]) -> str:
+    intent = focus.get("intent") or ""
+    params = focus.get("params") or {}
+    if intent in ("object", "connect"):
+        direction = _DIRECTION_TITLE.get(params.get("direction") or "")
+        names = []
+        for ref in focus.get("scope") or []:
+            obj = sits.scope.world.device(ref["id"]) if ref.get("type") == "device" else sits.scope.world.site(ref["id"]) if ref.get("type") == "site" else None
+            if obj is not None:
+                names.append(obj.name)
+        if len(names) == 1:
+            return names[0]
+        if direction:
+            return direction
+        if names:
+            return "、".join(names[:3])
+        return "对象"
+    if intent == "category" and params.get("category"):
+        return _CATEGORY_TITLE.get(params["category"], "类别")
+    if intent == "term" and params.get("term"):
+        term = glossary.get(params["term"])
+        return term.name if term is not None else "术语"
+    return _INTENT_TITLE.get(intent, "焦点")
+
+
+def _caption(sits: Situations, world: str, subject: Any, focus: dict | None) -> tuple[str, str] | None:
+    """按当前焦点和当前事实得到（默认标题，材料指纹）。读不出就返回 None。"""
+    if not focus or not focus.get("intent"):
+        return None
+    if world == "kanban":
+        intent = focus["intent"]
+        if intent == "order":
+            built = _order_built(sits)
+            if built is None:
+                reply = "现在没有未完成的任务。"
+                return "先处理", _sha(reply)
+            _focus, reply, title = built
+            return title, _sha(reply)
+        if intent == "filter":
+            filters = (focus.get("params") or {}).get("filters") or []
+            emphasis = kanban_service.filter_emphasis(sits.scope, filters)
+            phrase = _filter_phrase(sits, filters)
+            reply = f"已高亮 {len(emphasis['item_ids'])} 张任务卡片。"
+            return f"已高亮 {len(emphasis['item_ids'])} 张 · {phrase}", _sha(reply)
+        return None
+    if subject is None:
+        return None
+    view = sits.focus_view(world, subject, focus)
+    title = f"{WORLD_NAME[world]} · {_short_name(world, subject)} · {_tail(sits, focus)}"
+    # 任务状态变了（例如审核通过）也算材料变了，即使等级那句话暂时没改。
+    stamp = fingerprint(view)
+    if world in ("risk", "value", "lead"):
+        stamp += str(getattr(subject, "status", ""))
+    return title, _sha(stamp)
+
+
+def _live_focus_turn(session: Session, conv: Conversation) -> Turn | None:
+    """这条对话里还在的最近一轮焦点。同一主体之后若恢复默认，那一轮就不再算。"""
+    cleared: set[tuple] = set()
+    rows = session.scalars(select(Turn).where(Turn.conversation_id == conv.id).order_by(Turn.id.desc()))
+    for turn in rows:
+        key = (turn.subject_type, turn.subject_id)
+        if turn.kind == "reset":
+            cleared.add(key)
+            continue
+        if turn.kind == "focus" and turn.focus and key not in cleared:
+            return turn
+    return None
+
+
+def display_title(session: Session, sits: Situations, conv: Conversation) -> tuple[str, str]:
+    """接口上的标题，以及它从哪来：opening、default、model。"""
+    turn = _live_focus_turn(session, conv)
+    if turn is None:
+        return conv.title, "opening"
+    try:
+        subject = None if conv.world == "kanban" else sits.load(conv.world, turn.subject_id)
+        caption = _caption(sits, conv.world, subject, turn.focus)
+    except ApiError:
+        caption = None
+    if caption is None:
+        return conv.title, "opening"
+    default, fp = caption
+    composed = turn.composed or {}
+    model_title = composed.get("title_model") or ""
+    if isinstance(model_title, str) and model_title and composed.get("title_basis") == default and composed.get("title_fp") == fp:
+        return model_title, "model"
+    return default, "default"
+
+
+def _model_title(model: aico_llm.Model, sits: Situations, default_title: str, reply: str) -> str:
+    """让模型总结一句标题。超过 20 字、调用失败或对不上材料就丢掉。"""
+    try:
+        raw = model.complete(TITLE_PROMPT, json.dumps({"title": default_title, "reply": reply}, ensure_ascii=False))
+    except aico_llm.LlmError:
+        return ""
+    value = raw.get("title") if isinstance(raw, dict) else ""
+    value = value.strip() if isinstance(value, str) else ""
+    if not value or len(value) > 20 or not grounded(value, f"{default_title}\n{reply}", "", _known_names(sits)):
+        return ""
+    return value
+
+
+def _remember_title(composed: dict[str, Any], model, sits: Situations, default_title: str, reply: str, fp: str) -> None:
+    if model is None or not default_title:
+        return
+    value = _model_title(model, sits, default_title, reply)
+    if not value:
+        return
+    composed["title_model"] = value
+    composed["title_basis"] = default_title
+    composed["title_fp"] = fp
+
+
+def _kanban_suggestions(session: Session, user: User, sits: Situations, turn: Turn | None) -> list[str]:
+    """先做什么高亮了一张卡片时，建议换成这张卡片自己的问法。"""
+    if turn is not None and turn.focus and turn.focus.get("intent") == "order":
+        first = _first_task(sits)
+        if first is not None:
+            asked = _asked(session, user, first.flow, "task", first.id)
+            return _suggest(sits.suggestions(first.flow, first), asked)
+    return _suggest(KANBAN_SUGGESTIONS, set())
+
+
+def _kanban_follow_target(session: Session, user: User, sits: Situations, text: str):
+    """看板上接着问被高亮的那张卡片。看板自己的筛选和「先做什么」留在看板上。"""
+    if _has(text, *RESET_WORDS) or _has(text, *OUT_OF_SCOPE_WORDS):
+        return None
+    turn = current_focus(session, user, "kanban", "kanban", None)
+    if turn is None or not turn.focus or turn.focus.get("intent") != "order":
+        return None
+    task = _first_task(sits)
+    if task is None:
+        return None
+    pairs = sits.suggestions(task.flow, task)
+    if text.strip() in {q for q, _ in pairs}:
+        return task
+    named = bool(_named(text, _candidates(sits, "kanban", None)))
+    if _match("kanban", text, named) is not None:
+        return None
+    hit = _match(task.flow, text, False)
+    if hit is not None and hit[0] in {intent for _, intent in pairs}:
+        return task
+    return None
+
+
 def _kanban_turn(sits: Situations, u: dict[str, Any], focus: dict | None) -> tuple[str, dict | None, str]:
     """Kanban 的一轮：筛选在当前已高亮的卡片里继续收窄；「先做什么」高亮排在最前的任务；术语只回答。"""
     intent, params = u["intent"], u["params"]
     if intent == "term":
         return "answer", None, glossary.get(params["term"]).text
     if intent == "order":
-        first = _first_task(sits)
-        if first is None:
+        built = _order_built(sits)
+        if built is None:
             return "answer", None, "现在没有未完成的任务。"
-        item = sits.task_item(first)
-        new_focus = {"intent": "order", "params": {}, "scope": [], "focus_scope": []}
-        return "focus", new_focus, f"建议先处理「{item['label']}」（{item['detail']}）。看板按安全优先、等级从高到低、同一等级里风险分从高到低排列。"
+        new_focus, reply, _title = built
+        return "focus", new_focus, reply
     terms: list[dict[str, Any]] = []
     if params.get("category"):
         terms.append({"type": "category", "value": params["category"]})
@@ -1254,6 +1501,10 @@ def _finish_lookup(
         concept, sources = _concept_loop(model, sits, text, reply, progress=progress) if concept_ok else ("", [])
         conv = current(session, user, world) or create(session, user, world)
         composed = dict(via, skill="lookup", compose="llm" if concept else "template", fingerprint=fingerprint(view), concept=concept, sources=sources)
+        caption = _caption(sits, world, subject, focus)
+        if caption is not None:
+            default_title, fp = caption
+            _remember_title(composed, model, sits, default_title, reply, fp)
         _attach(composed, progress)
         turn = _write(session, conv, SUBJECT_TYPE[world], subject.id, text, reply, "focus", focus, composed)
         return {
@@ -1283,6 +1534,7 @@ def _finish_lookup(
 
 _STEP_LABEL = {
     "route": "分析问题",
+    "rewrite": "按当前事态改写问题",
     "rules": "对照已有问法",
     "understand": "理解这句话",
     "skill-task": "查看这个任务",
@@ -1331,6 +1583,151 @@ def _attach(composed: dict[str, Any], progress: _Progress | None) -> None:
     composed["steps"] = list(progress.steps)
 
 
+_PAGE_STOP = frozenset({
+    "这个", "一个", "没有", "已经", "可能", "可以", "需要", "当前", "任务", "设备", "版本",
+    "进行", "通过", "如果", "因为", "所以", "我们", "他们", "什么", "怎么", "问题", "情况",
+    "不是", "就是", "使用", "以及", "还有", "其中", "目前", "建议", "处理", "现在", "一条",
+    "这些", "那些", "时候", "之后", "之前", "不会", "不要", "不能", "应该", "还是", "或者",
+    "并且", "然后", "但是", "而且", "对于", "关于", "完成", "开始", "未完成", "看板",
+})
+_WHERE_WORDS = ("哪里", "什么地方", "哪些设备", "在哪", "用在")
+
+
+def _page_tokens(text: str) -> set[str]:
+    words: set[str] = set()
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        for size in (2, 3, 4):
+            words.update(run[i : i + size] for i in range(len(run) - size + 1))
+    words.update(re.findall(r"[A-Za-z][A-Za-z0-9._-]{2,}", text))
+    return {word for word in words if word not in _PAGE_STOP}
+
+
+def _page_brief(sits: Situations, world: str, subject: Any) -> str:
+    """改写时交给模型的当前页：标题、事实，任务再带上定义。"""
+    if world in (None, "kanban") or subject is None:
+        titles = [task.title for task in sits.scope.tasks() if task.status != "done"][:12]
+        return "当前是看板。未完成的任务：" + "、".join(titles)
+    sit = sits.default(world, subject)
+    lines = [sit["subject"]["title"], sit["subject"]["summary"]]
+    lines.extend(f"{item['label']}：{item['value']}" for item in sit["subject"]["facts"][:8])
+    definition_id = getattr(subject, "definition_id", None)
+    if definition_id:
+        item = definition_get(definition_id)
+        lines.append(f"定义：{item.name}。{item.description}依据：{item.basis}处置：{item.treatment}后果：{item.consequence or ''}")
+    return "\n".join(lines)
+
+
+def _page_hit(text: str, brief: str) -> bool:
+    return bool(_page_tokens(brief) & _page_tokens(text))
+
+
+def _on_page(world: str, text: str, brief: str, candidates: list, title: str) -> bool:
+    if _belongs(text, candidates, title):
+        return True
+    if _page_hit(text, brief):
+        return True
+    return world == "kanban" and _has(text, "啥", "咋", "事", "哪")
+
+
+def _meaning_not_subject(text: str) -> bool:
+    """在问一个页面上的生词，不是在问「这条任务是什么」。"""
+    if not _asks_what(text):
+        return False
+    return not _has(text, "这", "它", "什么问题", "这条", "这个任务")
+
+
+def _explicit_questions(session: Session, user: User, sits: Situations, world: str, subject: Any) -> set[str]:
+    if world == "kanban":
+        texts = {question for question, _ in KANBAN_SUGGESTIONS}
+        turn = current_focus(session, user, "kanban", "kanban", None)
+        texts.update(_kanban_suggestions(session, user, sits, turn))
+        return texts
+    return {question for question, _ in sits.suggestions(world, subject)}
+
+
+def _should_rewrite(text: str, rules: dict, mentioned, invoked: str | None, explicit: set[str], model) -> bool:
+    if model is None or invoked or _is_report(text):
+        return False
+    if text.strip() in explicit:
+        return False
+    if rules.get("kind") in ("reset", "out_of_scope", "decline", "self"):
+        return False
+    if mentioned is not None:
+        return False
+    if rules.get("kind") == "unclear":
+        return True
+    return rules.get("intent") == "what" and not _has(text, "这", "它")
+
+
+def _parse_rewrite(raw: Any) -> tuple[str, list[str]] | None:
+    if not isinstance(raw, dict):
+        return None
+    lines = raw.get("rewritten")
+    if not isinstance(lines, list):
+        return None
+    cleaned: list[str] = []
+    for item in lines:
+        if not isinstance(item, str):
+            continue
+        line = item.strip()
+        if not line or len(line) > 40 or line in cleaned:
+            continue
+        cleaned.append(line)
+        if len(cleaned) == 3:
+            break
+    if not cleaned:
+        return None
+    gloss = raw.get("gloss")
+    gloss = gloss.strip() if isinstance(gloss, str) else ""
+    if len(gloss) > 80:
+        gloss = ""
+    return gloss, cleaned
+
+
+def _route_lines(world: str, lines: list[str], candidates: list) -> list[dict[str, Any]]:
+    routed: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in lines:
+        named = _named(line, candidates)
+        hit = _match(world, line, bool(named))
+        if hit is None and _has(line, *_WHERE_WORDS):
+            hit = ("what", {})
+        if hit is None:
+            continue
+        intent, params = hit
+        if intent == "what" and _meaning_not_subject(line):
+            continue
+        if intent in seen:
+            continue
+        seen.add(intent)
+        routed.append({"kind": "ask", "intent": intent, "params": params, "named": named})
+    return routed
+
+
+def _stack_answers(sits: Situations, world: str, subject: Any, routed: list[dict[str, Any]], focus: dict | None):
+    pieces: list[str] = []
+    chosen_focus = None
+    chosen_view = None
+    for item in routed:
+        if world == "kanban":
+            _kind, built, reply = _kanban_turn(sits, item, focus)
+            if not reply:
+                continue
+            pieces.append(reply)
+            if built is not None and (chosen_focus is None or item["intent"] in _PROSE_INTENTS):
+                chosen_focus = built
+            continue
+        built = _build_focus(sits, world, subject, item["intent"], item["params"], item["named"], focus)
+        if built is None:
+            continue
+        view = sits.focus_view(world, subject, built)
+        pieces.append(view["reply"])
+        if chosen_focus is None or item["intent"] in _PROSE_INTENTS:
+            chosen_focus = built
+            chosen_view = view
+    return pieces, chosen_focus, chosen_view
+
+
 def say(session: Session, user: User, world: str, subject_id: Any, text: str, turn_id: int | None = None, on_step=None) -> dict[str, Any]:
     """用户在一个世界里对 AICO 说一句话。写进该世界的当前对话（没有则新建）。
 
@@ -1341,6 +1738,13 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     if not text:
         raise ApiError(422, "请输入一句话")
     sits = Situations(session, user)
+    if world == "kanban" and turn_id is None:
+        target = _kanban_follow_target(session, user, sits, text)
+        if target is not None:
+            out = say(session, user, target.flow, target.id, text, on_step=on_step)
+            if out.get("navigate") is None:
+                out["navigate"] = {"world": target.flow, "id": target.id, "conversation_id": out["conversation"]["id"]}
+            return out
     if world == "kanban":
         subject, subject_type, sid = None, "kanban", None
     else:
@@ -1354,8 +1758,7 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     candidates = _candidates(sits, world, subject)
     progress = _Progress(on_step)
 
-    # ① 理解。配置了模型时，每一句都先路由。选 rule 后重置和越界仍由规则定死；选 loop 时先规则再循环。
-    # 句首 /技能id 调用内置技能时不路由。
+    # ① 理解。规则没有精确命中时先改写，再对问句做规则路由。句首 /技能id 调用内置技能时不改写。
     model = aico_llm.get()
     trace: list[dict[str, Any]] = []
     chosen_skill = None
@@ -1363,37 +1766,82 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     locked_rule = False
     run_model_loop = False
     route = None
+    skip_extra = False
+    ready = None
+    rewrite_meta: dict[str, Any] = {}
     invoked = aico_skills.builtin_invocation(text)
-    if invoked != "report" and model is not None:
-        progress("route")
-        try:
-            routed = model.complete(aico_llm.ROUTE_PROMPT, json.dumps({"text": text}, ensure_ascii=False))
-            route = "loop" if isinstance(routed, dict) and routed.get("route") == "loop" else "rule"
-        except aico_llm.LlmError:
-            route = "rule"
     rules = _by_rules(world, text, candidates)
     progress("rules")
     via = {"understand": "rule", "compose": "template"}
+    page_title = "工作台" if subject is None else sits.subject_title(subject_type, sid)
+    brief = _page_brief(sits, world, subject)
+    on_page = _on_page(world, text, brief, candidates, page_title)
     mentioned = find_mentioned(text) if rules["kind"] == "unclear" else None
-    if mentioned is not None:
-        # 规则没有类型时，定义检索先于模型改类型，也先于拒答（第 9.10 节）
-        u = {"kind": "answer", "intent": "definition", "params": {"definition": mentioned.id}, "named": []}
-    elif route == "loop":
-        run_model_loop = True
-        if rules["kind"] != "unclear":
-            u = rules
-            locked_rule = True
-        else:
-            understood = None
-            progress("understand")
+    if model is None and mentioned is None and rules.get("intent") == "what" and _meaning_not_subject(text):
+        rules = {"kind": "unclear"} if on_page else {"kind": "decline"}
+    rules_settled = rules["kind"] in ("ask", "reset", "out_of_scope", "self") or mentioned is not None
+    explicit = _explicit_questions(session, user, sits, world, subject)
+    applied = False
+    u: dict[str, Any]
+    if _should_rewrite(text, rules, mentioned, invoked, explicit, model):
+        progress("rewrite")
+        parsed = None
+        try:
+            raw = model.complete(aico_llm.REWRITE_PROMPT, json.dumps({"text": text, "page": brief}, ensure_ascii=False))
+            parsed = _parse_rewrite(raw)
+        except aico_llm.LlmError:
+            parsed = None
+        if parsed and not on_page:
+            u = {"kind": "decline"}
+            applied = True
+        elif parsed:
+            gloss, lines = parsed
+            gloss_ok = gloss if gloss and grounded(gloss, f"{brief}\n{text}", text, _known_names(sits)) else ""
+            pieces, built, built_view = _stack_answers(sits, world, subject, _route_lines(world, lines, candidates), focus)
+            if gloss_ok:
+                pieces = [gloss_ok, *pieces]
+            if pieces:
+                reply_now = "\n".join(pieces)
+                if built is not None:
+                    ready = ("focus", reply_now, built, built_view)
+                    u = {"kind": "ask", "intent": built["intent"], "params": built.get("params") or {}, "named": []}
+                else:
+                    ready = ("answer", reply_now, None, None)
+                    u = {"kind": "answer"}
+                rewrite_meta = {"rewritten": lines, "gloss": gloss_ok}
+                locked_rule = True
+                skip_extra = True
+                applied = True
+    if not applied:
+        if invoked != "report" and model is not None and not rules_settled:
+            progress("route")
             try:
-                understood = _by_model(model, sits, world, subject, text, candidates, focus)
+                routed = model.complete(aico_llm.ROUTE_PROMPT, json.dumps({"text": text}, ensure_ascii=False))
+                route = "loop" if isinstance(routed, dict) and routed.get("route") == "loop" else "rule"
             except aico_llm.LlmError:
+                route = "rule"
+        elif invoked != "report" and model is not None:
+            route = "rule"
+        if mentioned is not None:
+            # 规则没有类型时，定义检索先于模型改类型，也先于拒答（第 9.10 节）
+            u = {"kind": "answer", "intent": "definition", "params": {"definition": mentioned.id}, "named": []}
+        elif route == "loop":
+            run_model_loop = True
+            if rules["kind"] != "unclear":
+                u = rules
+                locked_rule = True
+            else:
                 understood = None
-            via = {"understand": "rule" if understood is None else "llm", "compose": "template"}
-            u = rules if understood is None else understood
-    else:
-        u = rules
+                progress("understand")
+                page = _tool_text(sits, world, subject, "look", {}) if _belongs(text, candidates, page_title) else None
+                try:
+                    understood = _by_model(model, sits, world, subject, text, candidates, focus, page=page)
+                except aico_llm.LlmError:
+                    understood = None
+                via = {"understand": "rule" if understood is None else "llm", "compose": "template"}
+                u = rules if understood is None else understood
+        else:
+            u = rules
     direct_model = aico_skills.model_phrase(text)
     if not locked_rule and u.get("kind") == "skill" and u.get("skill") == "model":
         u = _model_binding(world)
@@ -1409,7 +1857,8 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
                 concept_on=run_model_loop, progress=progress,
             )
         title = "工作台" if subject is None else sits.subject_title(subject_type, sid)
-        if _belongs(text, candidates, title) and u.get("kind") == "skill" and model is not None:
+        if _belongs(text, candidates, title) and u.get("kind") == "skill" and model is not None and u["skill"] != "task":
+            # 默认技能的页面已经放进理解；这里只循环术语、查找这类还要取观察的技能
             chosen_skill = u["skill"]
             looped, trace, exhausted = _skill_loop(model, sits, world, subject, text, u["skill"], candidates, progress)
             u = looped if looped.get("kind") == "ask" else {"kind": "unclear"}
@@ -1515,17 +1964,24 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
         navigate = None if same else {"world": picked["type"], "id": picked["id"]}
         return _pack(picked["type"] if not same else world, picked["type"], picked["id"], reply, "answer", composed, navigate)
 
-    if u["kind"] == "reset":
+    if ready is not None:
+        kind, reply, new_focus, view = ready
+    elif u["kind"] == "reset":
         kind, reply = "reset", RESET_REPLY
     elif u["kind"] == "out_of_scope":
         kind, reply = "out_of_scope", OUT_OF_SCOPE_REPLY
+    elif u["kind"] == "self":
+        kind, reply = "answer", SELF_REPLY
+    elif u["kind"] == "decline":
+        kind, reply = _offer_decline()
     elif u.get("intent") == "model_note":
         kind, reply = "answer", _model_glossary(text)
     elif u.get("intent") == "definition":
         kind, reply = "answer", _definition_reply(sits, definition_get(u["params"]["definition"]))
     elif u["kind"] == "unclear":
         title = "工作台" if subject is None else sits.subject_title(subject_type, sid)
-        kind, reply = _offer_clarify() if _belongs(text, candidates, title) else _offer_decline()
+        heard = _belongs(text, candidates, title) or (_meaning_not_subject(text) and on_page)
+        kind, reply = _offer_clarify() if heard else _offer_decline()
     elif world == "kanban":
         kind, new_focus, reply = _kanban_turn(sits, u, focus)
     else:
@@ -1537,8 +1993,9 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
             view = sits.focus_view(world, subject, new_focus)
             reply = view["reply"]
 
-    # ③ 措辞：有模型时由模型组织文字；检查不过或出错就用模板文字
+    # ③ 措辞：有模型时由模型组织文字；检查不过或出错就用模板文字。改写成功的一轮不再补原理和标题。
     composed: dict[str, Any] = dict(via)
+    composed.update(rewrite_meta)
     if route is not None:
         composed["route"] = route
     skill = "model" if direct_model else aico_skills.skill_for(world, text, u)
@@ -1560,13 +2017,8 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
         composed["tool_trace"] = trace
     if view is not None:
         composed["fingerprint"] = fingerprint(view)
-        if run_model_loop and model is not None and skill != "model":
-            progress("compose")
-            written = _compose(model, sits, sits.default(world, subject), view, text)
-            if written:
-                composed.update(written, compose="llm")
-                reply = written["reply"]
-    if run_model_loop and skill and aico_skills.SKILLS[skill].concept and model is not None:
+    concept_on = bool(model is not None and skill and aico_skills.SKILLS[skill].concept and (run_model_loop or (rules_settled and skill == "model")))
+    if concept_on:
         concept, sources = _concept_loop(
             model,
             sits,
@@ -1585,9 +2037,15 @@ def say(session: Session, user: User, world: str, subject_id: Any, text: str, tu
     if model is not None and u.get("intent") == "definition" and kind == "answer":
         progress("principle")
         composed["principle"] = _principle_text(model, sits, text, reply)
-    elif model is not None and skill == "task" and kind in ("focus", "answer") and view is not None:
+    elif model is not None and not skip_extra and skill == "task" and kind in ("focus", "answer") and view is not None and u.get("intent") in _PROSE_INTENTS:
         progress("principle")
         composed["principle"] = _principle(model, sits, world, subject, view, text, reply)
+
+    if kind == "focus" and new_focus is not None:
+        caption = _caption(sits, world, subject, new_focus)
+        if caption is not None and model is not None and not skip_extra and new_focus.get("intent") in _PROSE_INTENTS:
+            default_title, fp = caption
+            _remember_title(composed, model, sits, default_title, reply, fp)
 
     _attach(composed, progress)
     turn = _write(session, conv, subject_type, sid, text, reply, kind, new_focus if kind == "focus" else None, composed)

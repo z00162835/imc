@@ -222,7 +222,7 @@ def test_ac11_multiple_conversations(api):
     assert api.get("/aico/conversations", world="risk").json() == []
     a = api.say("risk", t.id, "看 SW-ACC-01")["conversation"]
     listed = api.get("/aico/conversations", world="risk").json()
-    assert [(c["id"], c["title"], c["turn_count"], c["is_current"]) for c in listed] == [(a["id"], "看 SW-ACC-01", 1, True)]
+    assert [(c["id"], c["title"], c["turn_count"], c["is_current"]) for c in listed] == [(a["id"], "风险 · 上联冗余失效 · SW-ACC-01", 1, True)]
 
     b = api.post("/aico/conversations", {"world": "risk"}).json()
     assert b["id"] != a["id"] and b["is_current"] and b["turn_count"] == 0 and b["last_turn_at"] is None
@@ -232,7 +232,7 @@ def test_ac11_multiple_conversations(api):
     assert len(api.get("/aico/conversations", world="risk").json()) == 2
 
     out = api.say("risk", t.id, "影响")
-    assert out["conversation"]["id"] == b["id"] and out["conversation"]["title"] == "影响"
+    assert out["conversation"]["id"] == b["id"] and out["conversation"]["title"] == "风险 · 上联冗余失效 · 影响"
     assert sorted(item_ids(out["situation"])) == sorted(dev(api, *HQ_DOWNSTREAM))
 
     assert api.post(f"/aico/conversations/{a['id']}/select").json()["is_current"] is True

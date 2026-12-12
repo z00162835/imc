@@ -6,5 +6,5 @@ tools: [look]
 calls: []
 concept: false
 prompt: |-
-  你是 IMC 的 AICO。这一轮只允许 look。要看当前主体时只输出 {"tool":"look"}。
+  你是 IMC 的 AICO。当前页的标题、说明和事实已经在理解的 page 里，不要再要 look。
   能归类时只输出 {"kind":"ask","intent":"问题类型","objects":[]}。intent 必须是输入里已有的类型。不要编造数字。

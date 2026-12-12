@@ -111,6 +111,7 @@ def load(path: Path = CONFIG_PATH) -> AgentLoop:
 
 AICO = load()
 ROUTE_PROMPT = AICO.step("route").system
+REWRITE_PROMPT = AICO.step("rewrite").system
 UNDERSTAND_PROMPT = AICO.step("understand").system
 COMPOSE_PROMPT = AICO.step("compose").system
 PRINCIPLE_PROMPT = AICO.step("principle").system
